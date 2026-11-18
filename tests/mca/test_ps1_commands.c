@@ -57,6 +57,7 @@ void ps1_mmce_prev_idx(bool delay) { (void)delay; }
 void ps1_mmce_next_idx(bool delay) { (void)delay; }
 void ps1_mmce_switch_bootcard(bool delay) { (void)delay; }
 void ps1_mmce_reset(bool delay) { (void)delay; }
+void ps1_mmce_fs_command(void) { assert(false); }
 static size_t transact(const uint8_t *sio, size_t length) {
     uint8_t request[MCA_BRIDGE_RX_CAPACITY] = {0xaa, 0x42};
     const mca_device_callbacks_t *callbacks = mca_protocol_callbacks();

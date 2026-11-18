@@ -42,7 +42,7 @@ ${CC:-cc} $flags -Wno-unused-parameter -Wno-unused-function \
     -Itests/mca/command_stubs -Itests/mca/stubs -Isrc/usb -Isrc -Isrc/ps1 -Isrc/ps2 \
     tests/mca/test_ps1_dma_order.c "$section_gc" -o "$out/ps1_dma_order"
 ${CC:-cc} $flags -Wno-unused-parameter -Wno-unused-function \
-    -Itests/mca/command_stubs -Isrc -Isrc/ps1 -Isrc/usb -Isrc/wear_leveling \
+    -Itests/mca/command_stubs -Isrc -Itests/mca/stubs -Isrc/ps1 -Isrc/usb -Isrc/wear_leveling \
     -Iext/inih -Iext/ESP8266SdFatWrapper/include -include stdio.h \
     src/settings.c src/ps1/ps1_mmce.c tests/mca/test_mode_reset.c "$section_gc" -o "$out/mode_reset"
 if [ "$#" -eq 0 ]; then

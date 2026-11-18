@@ -420,6 +420,9 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
         ps1_card_backend->startup();
         mc_enter_response = 1;
         mc_main_loop();
+        /* Card switches and mode exits discard staged FS sessions. Ordinary
+           SEL boundaries between parameter and poll transfers do not. */
+        ps1_mmce_fs_commands_abort();
         ps1_card_backend->shutdown();
 
         log(LOG_TRACE, "%s exit\n", __func__);

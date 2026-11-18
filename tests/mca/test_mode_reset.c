@@ -65,6 +65,8 @@ void ps1_cardman_open(void) {}
 void ps1_memory_card_exit(void) {}
 void ps1_memory_card_enter(void) {}
 void ps1_mc_data_interface_flush(void) {}
+bool ps1_mmce_fs_idle(void) { return true; }
+void ps1_mmce_fs_reset(void) {}
 static bool backend_idle(void) { return true; }
 ps1_memory_card_backend_t *ps1_card_backend_get(void) {
     static ps1_memory_card_backend_t backend = {

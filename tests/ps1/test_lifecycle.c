@@ -8,6 +8,7 @@
 #include "ps1/ps1_memory_card.c"
 
 static atomic_uint initialized, started, stopped, deinitialized;
+static atomic_uint fs_aborted;
 static unsigned writes, responses;
 static uint8_t receive_status;
 static int mode, usb_mode;
@@ -26,6 +27,8 @@ void ps1_mmce_prev_idx(bool delay) { (void)delay; }
 void ps1_mmce_next_idx(bool delay) { (void)delay; }
 void ps1_mmce_switch_bootcard(bool delay) { (void)delay; }
 void ps1_mmce_reset(bool delay) { (void)delay; }
+void ps1_mmce_fs_command(void) { assert(false); }
+void ps1_mmce_fs_commands_abort(void) { ++fs_aborted; }
 void ps1_mc_data_interface_setup_read_page(uint32_t page) { (void)page; }
 uint8_t* ps1_mc_data_interface_get_page(uint32_t page) {
     static uint8_t data[PS1_PAGE_SIZE];
@@ -79,6 +82,7 @@ static void check_session(int initial_usb, int next_mode, int next_usb) {
     /* Card/channel switches stop transactions, not the resident worker. */
     ps1_memory_card_exit();
     assert(stopped == stops_before + 1 && deinitialized == deinits_before);
+    assert(fs_aborted == stopped);
     ps1_memory_card_exit(); /* Already exited: no additional shutdown. */
     assert(stopped == stops_before + 1);
     ps1_memory_card_enter();
@@ -93,6 +97,7 @@ static void check_session(int initial_usb, int next_mode, int next_usb) {
     /* The same exit() acknowledges only AFTER cleanup on a mode/profile change. */
     assert(deinitialized == deinits_before + 1);
     assert(stopped == stops_before + 2);
+    assert(fs_aborted == stopped);
     assert(!memcard_running && !ps1_mc_exit_request && !mc_exit_response);
     assert(pthread_join(thread, NULL) == 0);
 }

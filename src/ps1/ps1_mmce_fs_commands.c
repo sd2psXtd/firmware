@@ -12,7 +12,7 @@
 #include "ps1_mmce_fs.h"
 
 #define receiveOrNextCmd(cmd) do { \
-    if (ps1_card_backend_get()->recv_mc(cmd) == PS1_RECEIVE_RESET || !ps1_card_active) return; \
+    if (ps1_card_backend_get()->recv_mc(cmd) != PS1_RECEIVE_OK || !ps1_card_active) return; \
 } while (0)
 
 #define respondOrNextCmd(response) do { \
@@ -218,7 +218,7 @@ static bool __time_critical_func(fs_receive_u32)(uint32_t* value) {
     for (unsigned index = 0U; index < 4U && complete; ++index) {
         uint8_t byte = 0U;
         ps1_card_backend_get()->respond(0x00);
-        complete = ps1_card_backend_get()->recv_mc(&byte) != PS1_RECEIVE_RESET && ps1_card_active;
+        complete = ps1_card_backend_get()->recv_mc(&byte) == PS1_RECEIVE_OK && ps1_card_active;
         received = (received << 8U) | byte;
     }
     if (complete) {
@@ -243,7 +243,7 @@ static bool __time_critical_func(fs_receive_u16)(uint16_t* value) {
     for (unsigned index = 0U; index < 2U && complete; ++index) {
         uint8_t byte = 0U;
         ps1_card_backend_get()->respond(0x00);
-        complete = ps1_card_backend_get()->recv_mc(&byte) != PS1_RECEIVE_RESET && ps1_card_active;
+        complete = ps1_card_backend_get()->recv_mc(&byte) == PS1_RECEIVE_OK && ps1_card_active;
         received = (uint16_t)((received << 8U) | byte);
     }
     if (complete) {
