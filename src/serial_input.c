@@ -3,6 +3,7 @@
 #include <hardware/watchdog.h>
 #include <pico/bootrom.h>
 #include <pico/stdio.h>
+#include <pico/stdio_usb.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -36,6 +37,7 @@ typedef enum {
     SERIAL_INPUT_CMD_RESET_TO_BOOTLOADER,
     SERIAL_INPUT_CMD_PS1_MODE,
     SERIAL_INPUT_CMD_PS2_MODE,
+    SERIAL_INPUT_CMD_MCA_MODE,
     SERIAL_INPUT_CMD_PS2_VARIANT_RETAIL,
     SERIAL_INPUT_CMD_PS2_VARIANT_PROTO,
     SERIAL_INPUT_CMD_PS2_VARIANT_SC2,
@@ -79,7 +81,7 @@ static const char help_text[] =
     "  card down                           - Card down\n"
     "  set card <idx> [channel <idx>]      - Set card with optional channel\n"
     "  set game <id> [channel <idx>]       - Set game with optional channel\n"
-    "  set mode <mode>                     - Set mode: ps1, ps2\n"
+    "  set mode <mode>                     - Set mode: ps1, ps2, mca (disconnects USB serial)\n"
     "  set variant <variant>               - Set PS2 variant: retail, proto, conquest, arcade\n";
 
 static char in_buffer[SERIAL_INPUT_BUFFER_SIZE];
@@ -347,9 +349,11 @@ static void parse_command(char* input, serial_input_cmd_data_t* cmd_data) {
             cmd_data->cmd = SERIAL_INPUT_CMD_PS1_MODE;
         } else if (strcmp(argv[2], "ps2") == 0) {
             cmd_data->cmd = SERIAL_INPUT_CMD_PS2_MODE;
+        } else if (strcmp(argv[2], "mca") == 0) {
+            cmd_data->cmd = SERIAL_INPUT_CMD_MCA_MODE;
         } else {
             cmd_data->cmd = SERIAL_INPUT_CMD_INVALID;
-            cmd_data->error = "Mode must be one of: ps1, ps2";
+            cmd_data->error = "Mode must be one of: ps1, ps2, mca";
         }
     } else if ((argc == 3) && (strcmp(argv[0], "set") == 0) && (strcmp(argv[1], "variant") == 0)) {
         if (strcmp(argv[2], "retail") == 0) {
@@ -371,6 +375,12 @@ static void parse_command(char* input, serial_input_cmd_data_t* cmd_data) {
 }
 
 static void execute_command(const serial_input_cmd_data_t* cmd_data) {
+    if (settings_get_usb_mode(true) == USB_MODE_MASS && cmd_data->cmd != SERIAL_INPUT_CMD_HELP &&
+        cmd_data->cmd != SERIAL_INPUT_CMD_VERSION && cmd_data->cmd != SERIAL_INPUT_CMD_NONE &&
+        cmd_data->cmd != SERIAL_INPUT_CMD_INVALID) {
+        printf("Busy: USB storage owns the SD card\n");
+        return;
+    }
     switch (cmd_data->cmd) {
         case SERIAL_INPUT_CMD_NONE:
             break;
@@ -469,6 +479,13 @@ static void execute_command(const serial_input_cmd_data_t* cmd_data) {
             gui_request_refresh();
             #endif
             break;
+        case SERIAL_INPUT_CMD_MCA_MODE:
+            printf("Switching USB to MCA (serial will disconnect)\n");
+            settings_set_usb_mode(USB_MODE_MCA);
+            #if WITH_GUI
+            gui_mca_mode_changed();
+            #endif
+            break;
         case SERIAL_INPUT_CMD_PS2_VARIANT_RETAIL:
             printf("Set PS2 Variant: Retail\n");
             settings_set_ps2_variant(PS2_VARIANT_RETAIL);
@@ -548,12 +565,26 @@ static void submit_line(void) {
     in_buffer[0] = '\0';
 
     execute_command(&cmd_data);
+#if DEBUG_USB_UART
+    if (cmd_data.cmd == SERIAL_INPUT_CMD_MCA_MODE && settings_get_mca_enabled()) {
+        /* CDC disappeared with the Pico USB profile. Start a fresh prompt
+         * when the GUI later switches back to Pico CDC. */
+        prompt_started = false;
+        return;
+    }
+#endif
     terminal_prompt();
 }
 
 void serial_input_process(void) {
     int charin;
 
+#if DEBUG_USB_UART
+    /* After switching back from MCA, wait for a terminal to reopen CDC
+     * before printing the first prompt. */
+    if (!prompt_started && !stdio_usb_connected())
+        return;
+#endif
     if (!prompt_started) {
         terminal_prompt();
     } else if (prompt_needs_redraw && (in_len > 0)) {

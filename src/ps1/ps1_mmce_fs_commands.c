@@ -1,4 +1,5 @@
 #include "ps1_mmce_fs_commands.h"
+#include "ps1_card_backend.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -10,23 +11,14 @@
 #include "ps1_memory_card.h"
 #include "ps1_mmce_fs.h"
 
-/* These transport macros intentionally leave the immediate caller when a
-   transfer is interrupted. Helpers expose completion when callers continue. */
-#define receiveOrNextCmd(cmd)                                                 \
-    do {                                                                      \
-        if (recv_mc(cmd) == RECEIVE_RESET || !ps1_memory_card_sio_active()) { \
-            return;                                                           \
-        }                                                                     \
-    } while (0)
+#define receiveOrNextCmd(cmd) do { \
+    if (ps1_card_backend_get()->recv_mc(cmd) == PS1_RECEIVE_RESET || !ps1_card_active) return; \
+} while (0)
 
-#define respondOrNextCmd(response)          \
-    do {                                    \
-        if (ps1_memory_card_sio_active()) { \
-            ps1_mc_respond(response);       \
-        } else {                            \
-            return;                         \
-        }                                   \
-    } while (0)
+#define respondOrNextCmd(response) do { \
+    if (!ps1_card_active) return; \
+    ps1_card_backend_get()->respond(response); \
+} while (0)
 
 #define MMCE_FS_STREAM_BLOCK_READY 0x01U
 #define MMCE_FS_STREAM_COMPLETE    0x02U
@@ -222,11 +214,11 @@ static void __time_critical_func(fs_receive_path)(char* path, bool allow_root, b
 
 static bool __time_critical_func(fs_receive_u32)(uint32_t* value) {
     uint32_t received = 0U;
-    bool complete = ps1_memory_card_sio_active();
+    bool complete = ps1_card_active;
     for (unsigned index = 0U; index < 4U && complete; ++index) {
         uint8_t byte = 0U;
-        ps1_mc_respond(0x00);
-        complete = recv_mc(&byte) == RECEIVE_OK && ps1_memory_card_sio_active();
+        ps1_card_backend_get()->respond(0x00);
+        complete = ps1_card_backend_get()->recv_mc(&byte) != PS1_RECEIVE_RESET && ps1_card_active;
         received = (received << 8U) | byte;
     }
     if (complete) {
@@ -247,11 +239,11 @@ static bool __time_critical_func(fs_receive_u64)(uint64_t* value) {
 
 static bool __time_critical_func(fs_receive_u16)(uint16_t* value) {
     uint16_t received = 0U;
-    bool complete = ps1_memory_card_sio_active();
+    bool complete = ps1_card_active;
     for (unsigned index = 0U; index < 2U && complete; ++index) {
         uint8_t byte = 0U;
-        ps1_mc_respond(0x00);
-        complete = recv_mc(&byte) == RECEIVE_OK && ps1_memory_card_sio_active();
+        ps1_card_backend_get()->respond(0x00);
+        complete = ps1_card_backend_get()->recv_mc(&byte) != PS1_RECEIVE_RESET && ps1_card_active;
         received = (uint16_t)((received << 8U) | byte);
     }
     if (complete) {
@@ -379,7 +371,7 @@ static void __time_critical_func(fs_cmd_open)(ps1_mmce_fs_command_t command, fs_
             bool payload_omitted = false;
             ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
             fs_receive_path(op_data->path[0], directory, &complete, &result, &payload_omitted);
-            if (complete && ps1_memory_card_sio_active()) {
+            if (complete && ps1_card_active) {
                 if (result != PS1_MMCE_FS_RESULT_OK) {
                     fs_send_open_result_frame(result, 0xFFU);
                 } else {
@@ -400,7 +392,7 @@ static void __time_critical_func(fs_cmd_close)(ps1_mmce_fs_command_t command, fs
         } else {
             respondOrNextCmd(0x00);
             receiveOrNextCmd(&op_data->handle);
-            if (ps1_memory_card_sio_active()) {
+            if (ps1_card_active) {
                 fs_start_operation(command, FS_STAGE_RESULT, command == PS1_MMCE_FS_CMD_CLOSE_DIR ? PS1_MMCE_FS_OP_CLOSE_DIR : PS1_MMCE_FS_OP_CLOSE_FILE);
             }
         }
@@ -414,7 +406,7 @@ static void __time_critical_func(fs_send_read_footer)(void) {
     ps1_mmce_fs_result_t result = fs_session.read_result;
     fs_session_clear();
     fs_send_stream_footer(result, count);
-    if (ps1_memory_card_sio_active()) {
+    if (ps1_card_active) {
         ps1_mmce_fs_finish_read();
     }
 }
@@ -437,14 +429,14 @@ static void __time_critical_func(fs_send_read_block)(ps1_mmce_fs_op_data_t* op_d
     for (uint16_t index = 0U; index < block_length; ++index) {
         respondOrNextCmd(op_data->buffer[tail][index]);
     }
-    *complete = ps1_memory_card_sio_active();
+    *complete = ps1_card_active;
 }
 
 static uint8_t __time_critical_func(fs_next_read_block_available)(ps1_mmce_fs_op_data_t* op_data, uint8_t state, uint8_t next_tail, uint16_t block_length) {
     uint8_t available = 0U;
     if (state == PS1_MMCE_FS_BUFFER_READY && fs_session.bytes_transferred + block_length < fs_session.requested_bytes) {
         uint64_t deadline = time_us_64() + MMCE_FS_READ_LOOKAHEAD_US;
-        while (!available && ps1_memory_card_sio_active() && time_us_64() < deadline) {
+        while (!available && ps1_card_active && time_us_64() < deadline) {
             uint8_t next_state = fs_read_buffer_state(op_data, next_tail);
             available = next_state == PS1_MMCE_FS_BUFFER_READY;
             if (next_state == PS1_MMCE_FS_BUFFER_INVALID || ps1_mmce_fs_is_ready()) {
@@ -497,7 +489,7 @@ static void __time_critical_func(fs_poll_read_blocks)(void) {
         /* Preserve the commit boundary before the availability byte. */
         fs_release_read_block(op_data, tail, next_tail, block_length);
         respondOrNextCmd(available);
-        if (!ps1_memory_card_sio_active()) {
+        if (!ps1_card_active) {
             break;
         }
         if (state == PS1_MMCE_FS_BUFFER_INVALID) {
@@ -508,7 +500,7 @@ static void __time_critical_func(fs_poll_read_blocks)(void) {
         } else if (fs_session.bytes_transferred == fs_session.requested_bytes) {
             fs_session_clear();
             respondOrNextCmd(0xFF);
-            if (ps1_memory_card_sio_active()) {
+            if (ps1_card_active) {
                 ps1_mmce_fs_finish_read();
             }
             continue_stream = false;
@@ -536,7 +528,7 @@ static void __time_critical_func(fs_cmd_read)(fs_command_phase_t phase) {
             uint16_t block_count = 0U;
             uint16_t final_length = 0U;
             bool complete = fs_receive_u16(&block_count) && fs_receive_u16(&final_length);
-            if (complete && ps1_memory_card_sio_active()) {
+            if (complete && ps1_card_active) {
                 if (!fs_read_length_valid(block_count, final_length)) {
                     fs_send_stream_footer(PS1_MMCE_FS_RESULT_RANGE, 0U);
                 } else {
@@ -624,7 +616,7 @@ static void __time_critical_func(fs_poll_write_block)(void) {
             fs_receive_write_block(op_data, block_length, &complete, &result);
             if (complete && result != PS1_MMCE_FS_RESULT_OK) {
                 fs_finish_write(result);
-            } else if (complete && ps1_memory_card_sio_active()) {
+            } else if (complete && ps1_card_active) {
                 fs_session.pending_write_bytes = block_length;
                 op_data->buffer_length[0] = block_length;
                 ps1_mmce_fs_signal_operation(PS1_MMCE_FS_OP_WRITE);
@@ -645,7 +637,7 @@ static void __time_critical_func(fs_cmd_write)(fs_command_phase_t phase) {
             receiveOrNextCmd(&op_data->handle);
             uint32_t requested_bytes = 0U;
             bool complete = fs_receive_u32(&requested_bytes);
-            if (complete && ps1_memory_card_sio_active()) {
+            if (complete && ps1_card_active) {
                 if (requested_bytes > PS1_MMCE_FS_MAX_TRANSFER) {
                     fs_send_stream_footer(PS1_MMCE_FS_RESULT_RANGE, 0U);
                 } else {
@@ -692,7 +684,7 @@ static void __time_critical_func(fs_cmd_seek)(fs_command_phase_t phase) {
             if (fs_receive_u64(&offset)) {
                 respondOrNextCmd(0x00);
                 receiveOrNextCmd(&op_data->whence);
-                if (ps1_memory_card_sio_active()) {
+                if (ps1_card_active) {
                     /* Decode two's complement without an out-of-range unsigned cast. */
                     op_data->offset = offset <= INT64_MAX ? (int64_t)offset : -(int64_t)(~offset) - 1;
                     fs_start_operation(PS1_MMCE_FS_CMD_SEEK_FILE, FS_STAGE_RESULT, PS1_MMCE_FS_OP_SEEK_FILE);
@@ -725,7 +717,7 @@ static void __time_critical_func(fs_cmd_path)(ps1_mmce_fs_command_t command, fs_
             bool payload_omitted = false;
             ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
             fs_receive_path(op_data->path[0], false, &complete, &result, &payload_omitted);
-            if (complete && ps1_memory_card_sio_active()) {
+            if (complete && ps1_card_active) {
                 if (result != PS1_MMCE_FS_RESULT_OK) {
                     fs_send_result_frame(result);
                 } else {
@@ -745,7 +737,7 @@ static void __time_critical_func(fs_receive_rename_paths)(ps1_mmce_fs_op_data_t*
     ps1_mmce_fs_result_t source_result = PS1_MMCE_FS_RESULT_OK;
     ps1_mmce_fs_result_t destination_result = PS1_MMCE_FS_RESULT_OK;
     fs_receive_path(op_data->path[0], false, complete, &source_result, &payload_omitted);
-    if (*complete && ps1_memory_card_sio_active() && !payload_omitted) {
+    if (*complete && ps1_card_active && !payload_omitted) {
         fs_receive_path(op_data->path[1], false, complete, &destination_result, &payload_omitted);
     }
     *result = source_result != PS1_MMCE_FS_RESULT_OK ? source_result : destination_result;
@@ -760,7 +752,7 @@ static void __time_critical_func(fs_cmd_rename)(fs_command_phase_t phase) {
             bool complete = false;
             ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
             fs_receive_rename_paths(op_data, &complete, &result);
-            if (complete && ps1_memory_card_sio_active()) {
+            if (complete && ps1_card_active) {
                 if (result != PS1_MMCE_FS_RESULT_OK) {
                     fs_send_result_frame(result);
                 } else {
@@ -806,7 +798,7 @@ static void __time_critical_func(fs_poll_read_dir)(void) {
             fs_send_directory_entry(op_data, &complete);
             if (complete) {
                 fs_session_clear();
-                if (ps1_memory_card_sio_active()) {
+                if (ps1_card_active) {
                     /* Next entry requires fresh READ_DIR params, never prefetch here. */
                     fs_respond_busy();
                 }
@@ -826,7 +818,7 @@ static void __time_critical_func(fs_cmd_read_dir)(fs_command_phase_t phase) {
         } else {
             respondOrNextCmd(0x00);
             receiveOrNextCmd(&op_data->handle);
-            if (ps1_memory_card_sio_active()) {
+            if (ps1_card_active) {
                 fs_start_operation(PS1_MMCE_FS_CMD_READ_DIR, FS_STAGE_RESULT, PS1_MMCE_FS_OP_READ_DIR);
             }
         }
@@ -865,7 +857,7 @@ static void __time_critical_func(fs_cmd_poll)(void) {
     } else {
         respondOrNextCmd(0x00);
         receiveOrNextCmd(&_);
-        if (!ps1_memory_card_sio_active()) {
+        if (!ps1_card_active) {
             fs_session_clear();
         } else {
             fs_dispatch_command(fs_session.command, FS_PHASE_POLL);
