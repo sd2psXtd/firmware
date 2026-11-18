@@ -80,14 +80,16 @@ typedef struct ps1_mmce_fs_op_data_t {
     uint8_t entry_type;
     uint64_t entry_size;
     uint16_t name_length;
-    char name[PS1_MMCE_FS_NATIVE_NAME_MAX];
 
-    char path[2][PS1_MMCE_FS_MAX_PATH];
+    /* A request uses only one payload: paths, a directory entry name, or transfer blocks. */
+    union {
+        char path[2][PS1_MMCE_FS_MAX_PATH];
+        char name[PS1_MMCE_FS_NATIVE_NAME_MAX];
+        uint8_t buffer[PS1_MMCE_FS_BUFFER_COUNT][PS1_MMCE_FS_BLOCK_SIZE];
+    };
 
-    /* Read ring with PS1_MMCE_FS_BUFFER_COUNT entries. Core 0 fills buffers at head_idx, Core 1
-       drains them at tail_idx; buffer_length[i] is the number of valid bytes
-       in buffer[i] (may be short on EOF). */
-    uint8_t buffer[PS1_MMCE_FS_BUFFER_COUNT][PS1_MMCE_FS_BLOCK_SIZE];
+    /* Core 0 fills the read ring at head_idx and Core 1 drains it at tail_idx.
+       buffer_length[i] is the number of valid bytes in buffer[i]. */
     uint16_t buffer_length[PS1_MMCE_FS_BUFFER_COUNT];
     volatile uint8_t buffer_state[PS1_MMCE_FS_BUFFER_COUNT]; /* critical section */
     uint8_t head_idx;
