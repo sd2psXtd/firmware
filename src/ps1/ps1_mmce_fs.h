@@ -53,6 +53,10 @@ typedef enum {
     PS1_MMCE_FS_OP_OPEN_DIR = 0xB,
     PS1_MMCE_FS_OP_READ_DIR = 0xC,
     PS1_MMCE_FS_OP_CLOSE_DIR = 0xD,
+    /* Disc image extension (ps1-mmce/doc/ps1-mmce-disc.md). */
+    PS1_MMCE_FS_OP_OPEN_DISC = 0xE,
+    PS1_MMCE_FS_OP_CLOSE_DISC = 0xF,
+    PS1_MMCE_FS_OP_READ_SECTORS = 0x10,
 } ps1_mmce_fs_operation_t;
 
 /* Shared parameter/result/data block. Core 1 writes the request fields while
@@ -118,3 +122,5 @@ void ps1_mmce_fs_abort(void);
 void ps1_mmce_fs_finish_read(void);
 void ps1_mmce_fs_mark_handle_delivered(uint8_t handle);
 ps1_mmce_fs_op_data_t* ps1_mmce_fs_get_op_data(void);
+/* Core 1: true if the public handle is a delivered disc handle. */
+bool ps1_mmce_fs_is_disc_handle(uint8_t handle);

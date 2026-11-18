@@ -20,6 +20,11 @@ static struct {
 #define GPIO_IRQ_CALLBACK_ORDER_PRIORITY 0
 #define GPIO_SLEW_RATE_SLOW 0
 #define GPIO_DRIVE_STRENGTH_4MA 0
+#define GPIO_SLEW_RATE_FAST 1
+#define GPIO_DRIVE_STRENGTH_12MA 1
+#define GPIO_OVERRIDE_NORMAL 0
+#define GPIO_OVERRIDE_LOW 2
+#define GPIO_OVERRIDE_HIGH 3
 #define PIN_PSX_ACK 16
 #define PIN_PSX_SEL 17
 #define PIN_PSX_CLK 18
@@ -38,6 +43,8 @@ static void gpio_set_dir(uint pin, bool output) { (void)pin; (void)output; }
 static void gpio_disable_pulls(uint pin) { (void)pin; }
 static void gpio_set_slew_rate(uint pin, int rate) { (void)pin; (void)rate; }
 static void gpio_set_drive_strength(uint pin, int strength) { (void)pin; (void)strength; }
+static void gpio_set_outover(uint pin, uint value) { (void)pin; (void)value; }
+static void gpio_set_oeover(uint pin, uint value) { (void)pin; (void)value; }
 static void gpio_set_irq_enabled(uint gpio, uint32_t events, bool enabled) {
     assert(gpio == PIN_PSX_SEL);
     assert(!enabled || irq_handler != NULL); /* Pico SDK invariant. */
@@ -95,6 +102,7 @@ static void pio_enable_sm_mask_in_sync(int pio, uint32_t mask) {
     pio_set_sm_mask_enabled(pio, mask, true);
 }
 static bool pio_sm_is_rx_fifo_empty(int pio, uint sm) { (void)pio; (void)sm; return true; }
+static bool pio_sm_is_tx_fifo_empty(int pio, uint sm) { (void)pio; (void)sm; return true; }
 static uint32_t pio_sm_get(int pio, uint sm) { (void)pio; (void)sm; return 0; }
 static void pio_sm_put_blocking(int pio, uint sm, uint32_t word) { (void)pio; (void)sm; (void)word; }
 

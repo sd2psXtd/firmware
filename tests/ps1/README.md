@@ -11,6 +11,9 @@ required. It uses the existing MCA host headers for common SDK declarations.
 - `test_pio.c` runs the production PIO backend with mocked hardware. It enforces
   the SDK's handler-before-enable invariant, both-edge IRQ cleanup, DAT/ACK
   release, temporary resource retention, and complete resource reclamation.
+- `test_mode_switch.c` runs both production PIO backends against a shared mock
+  registry, checking repeated PS1 teardown -> PS2 startup and reverse resource
+  handoffs. This catches IRQ registration ordering missed by isolated tests.
 
 These tests do not measure physical SIO timing. On-device checks should cover
 ordinary card reads/writes, controller switching, repeated USB storage entry and

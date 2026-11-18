@@ -10,6 +10,7 @@
 #include "pico/critical_section.h"
 #include "ps1_memory_card.h"
 #include "ps1_mmce_fs.h"
+#include "ps1_mmce_fs_disc.h"
 
 #define receiveOrNextCmd(cmd) do { \
     if (ps1_card_backend_get()->recv_mc(cmd) != PS1_RECEIVE_OK || !ps1_card_active) return; \
@@ -363,7 +364,8 @@ static void __time_critical_func(fs_cmd_open)(ps1_mmce_fs_command_t command, fs_
             fs_send_open_result_frame(PS1_MMCE_FS_RESULT_INTERNAL, 0xFFU);
         } else {
             bool directory = command == PS1_MMCE_FS_CMD_OPEN_DIR;
-            if (!directory) {
+            bool disc = command == PS1_MMCE_FS_CMD_OPEN_DISC;
+            if (!directory && !disc) {
                 respondOrNextCmd(0x00);
                 receiveOrNextCmd(&op_data->flags);
             }
@@ -375,7 +377,9 @@ static void __time_critical_func(fs_cmd_open)(ps1_mmce_fs_command_t command, fs_
                 if (result != PS1_MMCE_FS_RESULT_OK) {
                     fs_send_open_result_frame(result, 0xFFU);
                 } else {
-                    fs_start_operation(command, FS_STAGE_RESULT, directory ? PS1_MMCE_FS_OP_OPEN_DIR : PS1_MMCE_FS_OP_OPEN_FILE);
+                    fs_start_operation(command, FS_STAGE_RESULT,
+                                       disc ? PS1_MMCE_FS_OP_OPEN_DISC
+                                            : directory ? PS1_MMCE_FS_OP_OPEN_DIR : PS1_MMCE_FS_OP_OPEN_FILE);
                 }
             }
         }
@@ -393,7 +397,10 @@ static void __time_critical_func(fs_cmd_close)(ps1_mmce_fs_command_t command, fs
             respondOrNextCmd(0x00);
             receiveOrNextCmd(&op_data->handle);
             if (ps1_card_active) {
-                fs_start_operation(command, FS_STAGE_RESULT, command == PS1_MMCE_FS_CMD_CLOSE_DIR ? PS1_MMCE_FS_OP_CLOSE_DIR : PS1_MMCE_FS_OP_CLOSE_FILE);
+                fs_start_operation(command, FS_STAGE_RESULT,
+                                   command == PS1_MMCE_FS_CMD_CLOSE_DIR    ? PS1_MMCE_FS_OP_CLOSE_DIR
+                                   : command == PS1_MMCE_FS_CMD_CLOSE_DISC ? PS1_MMCE_FS_OP_CLOSE_DISC
+                                                                           : PS1_MMCE_FS_OP_CLOSE_FILE);
             }
         }
     } else if (phase == FS_PHASE_POLL) {
@@ -545,6 +552,70 @@ static void __time_critical_func(fs_cmd_read)(fs_command_phase_t phase) {
             fs_poll_read_blocks();
         }
     }
+}
+
+/* READ_SECTORS: handle, LBA:u32, count:u16, format:u8, then the READ_FILE
+   stream (polled through fs_cmd_read). */
+static void __time_critical_func(fs_cmd_read_sectors)(fs_command_phase_t phase) {
+    if (phase == FS_PHASE_PARAMETERS) {
+        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
+        if (op_data == NULL) {
+            fs_send_stream_footer(PS1_MMCE_FS_RESULT_INTERNAL, 0U);
+        } else {
+            respondOrNextCmd(0x00);
+            receiveOrNextCmd(&op_data->handle);
+            uint32_t lba = 0U;
+            uint16_t count = 0U;
+            uint8_t format = 0xFFU;
+            bool complete = fs_receive_u32(&lba) && fs_receive_u16(&count);
+            if (complete && ps1_card_active) {
+                respondOrNextCmd(0x00);
+                receiveOrNextCmd(&format);
+            }
+            if (complete && ps1_card_active) {
+                uint16_t size = ps1_mmce_fs_disc_format_size(format);
+                uint32_t bytes = (uint32_t)count * size;
+                if (!size) {
+                    fs_send_stream_footer(PS1_MMCE_FS_RESULT_INVALID, 0U);
+                } else if (!count || bytes > PS1_MMCE_FS_MAX_READ_TRANSFER) {
+                    fs_send_stream_footer(PS1_MMCE_FS_RESULT_RANGE, 0U);
+                } else {
+                    op_data->offset = (int64_t)lba;
+                    op_data->flags = format;
+                    op_data->length = bytes;
+                    fs_session.requested_bytes = bytes;
+                    fs_start_operation(PS1_MMCE_FS_CMD_READ_FILE, FS_STAGE_READ_BLOCK, PS1_MMCE_FS_OP_READ_SECTORS);
+                }
+            }
+        }
+    } else {
+        fs_cmd_read(phase);
+    }
+}
+
+/* GET_TOC: answered from the mounted map in this selection (no stage). */
+static void __time_critical_func(fs_cmd_get_toc)(void) {
+    uint8_t handle = 0xFFU, track = 0U, a = 0U, b = 0U, _;
+    uint32_t lba = 0U;
+    respondOrNextCmd(0x00);
+    receiveOrNextCmd(&handle);
+    respondOrNextCmd(0x00);
+    receiveOrNextCmd(&track);
+    ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_INTERNAL;
+    if (fs_session.stage == FS_STAGE_NONE && ps1_mmce_fs_is_ready()) {
+        result = ps1_mmce_fs_is_disc_handle(handle) ? ps1_mmce_fs_disc_toc(track, &a, &b, &lba)
+                                                    : PS1_MMCE_FS_RESULT_BAD_HANDLE;
+    }
+    if (result != PS1_MMCE_FS_RESULT_OK) {
+        a = b = 0U;
+        lba = 0U;
+    }
+    uint8_t frame[7] = {(uint8_t)result, a, b, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba};
+    for (unsigned i = 0U; i < sizeof(frame); ++i) {
+        respondOrNextCmd(frame[i]);
+        receiveOrNextCmd(&_);
+    }
+    respondOrNextCmd(0xFF);
 }
 
 /* Consume completion once before any next-header macro can interrupt the poll. */
@@ -843,6 +914,10 @@ static inline __attribute__((always_inline)) void __time_critical_func(fs_dispat
         case PS1_MMCE_FS_CMD_REMOVE_DIR: fs_cmd_path(command, phase); break;
         case PS1_MMCE_FS_CMD_RENAME: fs_cmd_rename(phase); break;
         case PS1_MMCE_FS_CMD_READ_DIR: fs_cmd_read_dir(phase); break;
+        case PS1_MMCE_FS_CMD_OPEN_DISC: fs_cmd_open(command, phase); break;
+        case PS1_MMCE_FS_CMD_CLOSE_DISC: fs_cmd_close(command, phase); break;
+        case PS1_MMCE_FS_CMD_READ_SECTORS: fs_cmd_read_sectors(phase); break;
+        case PS1_MMCE_FS_CMD_GET_TOC: fs_cmd_get_toc(); break;
         default:
             fs_session_clear();
             fs_send_result_frame(PS1_MMCE_FS_RESULT_INTERNAL);
@@ -882,7 +957,8 @@ void __time_critical_func(ps1_mmce_fs_command)(void) {
         }
     } else {
         fs_abort_issued = false;
-        if (subcommand > PS1_MMCE_FS_CMD_POLL) {
+        if (subcommand > PS1_MMCE_FS_CMD_CLOSE_DISC ||
+            (subcommand > PS1_MMCE_FS_CMD_POLL && subcommand < PS1_MMCE_FS_CMD_OPEN_DISC)) {
             /* Invalid command */
             ps1_mmce_fs_commands_abort();
             respondOrNextCmd(0xFF);

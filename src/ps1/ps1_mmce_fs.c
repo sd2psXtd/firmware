@@ -8,6 +8,7 @@
 #include "pico.h"
 #include "pico/critical_section.h"
 #include "ps1_mmce_fs_seek.h"
+#include "ps1_mmce_fs_disc.h"
 #include "sd.h"
 
 #define PS1_MMCE_FS_PHYSICAL_PATH_MAX 256U
@@ -23,6 +24,7 @@ typedef enum {
     FS_HANDLE_NONE,
     FS_HANDLE_FILE,
     FS_HANDLE_DIRECTORY,
+    FS_HANDLE_DISC, /* mounted CUE image; fd unused (-1) */
 } fs_handle_type_t;
 
 typedef struct {
@@ -50,6 +52,7 @@ static bool fs_read_origin_valid;
 critical_section_t ps1_mmce_fs_crit;
 
 static fs_handle_t fs_handles[PS1_MMCE_FS_MAX_HANDLES];
+static bool fs_disc_stream_started;
 static bool fs_root_ready;
 static bool fs_initialized;
 
@@ -81,7 +84,10 @@ static void fs_invalidate_handle(fs_handle_t* handle) {
 
 static ps1_mmce_fs_result_t fs_close_handle(fs_handle_t* handle) {
     ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
-    if (handle->used) {
+    if (handle->used && handle->type == FS_HANDLE_DISC) {
+        ps1_mmce_fs_disc_unmount();
+        fs_invalidate_handle(handle);
+    } else if (handle->used) {
         if (handle->type == FS_HANDLE_FILE) {
             sd_flush(handle->fd);
         }
@@ -278,6 +284,104 @@ static void fs_close_delivered_handle(fs_handle_type_t type) {
 
 static void fs_close_file(void) {
     fs_close_delivered_handle(FS_HANDLE_FILE);
+}
+
+/* ---- Disc image extension ---- */
+
+static void fs_publish_read_buffer(uint8_t head, uint16_t bytes_read, bool full_block);
+
+static void fs_open_disc(void) {
+    char physical[PS1_MMCE_FS_PHYSICAL_PATH_MAX];
+    ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
+    fs_op_data.handle = 0xFFU;
+    if (!fs_root_ready) {
+        result = PS1_MMCE_FS_RESULT_IO_ERROR;
+    } else if (!fs_build_path((const char*)fs_op_data.path[0], physical, sizeof(physical))) {
+        result = PS1_MMCE_FS_RESULT_NAME_TOO_LONG;
+    }
+    if (result == PS1_MMCE_FS_RESULT_OK) {
+        fs_close_undelivered_handles();
+    }
+    int slot = fs_find_free_handle_slot();
+    if (result == PS1_MMCE_FS_RESULT_OK && slot < 0) {
+        result = PS1_MMCE_FS_RESULT_NO_HANDLES;
+    }
+    if (result == PS1_MMCE_FS_RESULT_OK) {
+        result = ps1_mmce_fs_disc_mount(physical);
+    }
+    if (result == PS1_MMCE_FS_RESULT_OK) {
+        fs_publish_handle(slot, -1, FS_HANDLE_DISC, physical, 0U);
+        result = fs_cancel_undelivered_open(slot);
+    }
+    fs_op_data.result = result;
+}
+
+static void fs_close_disc(void) {
+    fs_close_delivered_handle(FS_HANDLE_DISC);
+}
+
+/* One ring block of the active sector stream; same publication rules as a
+   file read (a short block ends the stream with fs_op_data.result). */
+static bool fs_read_sectors_next_block(void) {
+    if (fs_find_delivered_handle(fs_op_data.handle, FS_HANDLE_DISC) == NULL) {
+        fs_op_data.result = PS1_MMCE_FS_RESULT_BAD_HANDLE;
+        return true;
+    }
+    if (fs_op_data.bytes_read >= fs_op_data.length) {
+        fs_op_data.result = PS1_MMCE_FS_RESULT_OK;
+        return true;
+    }
+    uint8_t head = fs_op_data.head_idx;
+    if (__atomic_load_n(&fs_op_data.buffer_state[head], __ATOMIC_ACQUIRE) != PS1_MMCE_FS_BUFFER_NOT_READY) {
+        return false;
+    }
+    if (fs_op_data.bytes_read == 0U && !fs_disc_stream_started) {
+        uint16_t size = ps1_mmce_fs_disc_format_size(fs_op_data.flags);
+        ps1_mmce_fs_result_t begin = ps1_mmce_fs_disc_begin((uint32_t)fs_op_data.offset,
+                                                            size ? fs_op_data.length / size : 0U, fs_op_data.flags);
+        fs_disc_stream_started = true;
+        if (begin != PS1_MMCE_FS_RESULT_OK) {
+            fs_op_data.result = begin;
+            fs_publish_read_buffer(head, 0U, false);
+            return true;
+        }
+    }
+    uint32_t wanted = fs_op_data.length - fs_op_data.bytes_read;
+    if (wanted > PS1_MMCE_FS_BLOCK_SIZE) {
+        wanted = PS1_MMCE_FS_BLOCK_SIZE;
+    }
+    ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
+    uint16_t got = ps1_mmce_fs_disc_fill((uint8_t*)fs_op_data.buffer[head], (uint16_t)wanted, fs_op_data.bytes_read, &result);
+    bool full_block = got == wanted && result == PS1_MMCE_FS_RESULT_OK;
+    fs_op_data.bytes_read += got;
+    if (!full_block) {
+        fs_op_data.result = result == PS1_MMCE_FS_RESULT_OK ? PS1_MMCE_FS_RESULT_EOF : result;
+    }
+    fs_publish_read_buffer(head, got, full_block);
+    fs_op_data.head_idx = (uint8_t)((head + 1U) % PS1_MMCE_FS_BUFFER_COUNT);
+    return !full_block || fs_op_data.bytes_read == fs_op_data.length;
+}
+
+static bool fs_fill_sector_ring(void) {
+    bool complete = false;
+    for (unsigned blocks = 0U; blocks < PS1_MMCE_FS_BUFFER_COUNT && !complete; ++blocks) {
+        if (__atomic_load_n(&fs_abort_request, __ATOMIC_ACQUIRE)) {
+            break;
+        }
+        uint8_t before = fs_op_data.head_idx;
+        complete = fs_read_sectors_next_block();
+        if (!complete && fs_op_data.head_idx == before) {
+            break; /* ring full */
+        }
+    }
+    if (complete) {
+        fs_disc_stream_started = false;
+    }
+    return complete;
+}
+
+bool ps1_mmce_fs_is_disc_handle(uint8_t handle) {
+    return fs_find_delivered_handle(handle, FS_HANDLE_DISC) != NULL;
 }
 
 static ps1_mmce_fs_result_t fs_validate_file_transfer(fs_handle_t* handle, bool writing, uint32_t maximum) {
@@ -615,6 +719,7 @@ static void fs_process_abort(void) {
     }
     fs_close_undelivered_handles();
 
+    fs_disc_stream_started = false;
     if (fs_operation != PS1_MMCE_FS_OP_NONE) {
         fs_clear_buffer_states();
         fs_op_data.result = PS1_MMCE_FS_RESULT_INTERNAL;
@@ -656,6 +761,9 @@ static bool fs_execute_operation(uint32_t operation) {
         case PS1_MMCE_FS_OP_OPEN_DIR: fs_open_directory(); break;
         case PS1_MMCE_FS_OP_READ_DIR: fs_read_directory(); break;
         case PS1_MMCE_FS_OP_CLOSE_DIR: fs_close_directory(); break;
+        case PS1_MMCE_FS_OP_OPEN_DISC: fs_open_disc(); break;
+        case PS1_MMCE_FS_OP_CLOSE_DISC: fs_close_disc(); break;
+        case PS1_MMCE_FS_OP_READ_SECTORS: complete = fs_fill_sector_ring(); break;
         default: complete = false; break;
     }
     return complete;
@@ -685,7 +793,10 @@ void ps1_mmce_fs_init(void) {
     if (fs_initialized) {
         fs_close_all_handles();
     } else if (!ps1_mmce_fs_crit.spin_lock) {
-        critical_section_init(&ps1_mmce_fs_crit);
+        /* Only short, non-nested buffer-state accesses hold this lock. Use a
+           shared SDK stripe: both modes plus TinyUSB exhaust the eight
+           exclusively claimable RP2040 spinlocks otherwise. */
+        critical_section_init_with_lock_num(&ps1_mmce_fs_crit, next_striped_spin_lock_num());
     }
 
     memset((void*)&fs_op_data, 0, sizeof(fs_op_data));
@@ -694,6 +805,10 @@ void ps1_mmce_fs_init(void) {
     }
 
     fs_reset_operation_state();
+    if (!fs_initialized) {
+        ps1_mmce_fs_disc_init();
+    }
+    fs_disc_stream_started = false;
 
     fs_root_ready = sd_exists("/") != 0;
     fs_initialized = true;
