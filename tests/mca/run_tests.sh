@@ -33,7 +33,7 @@ ${CC:-cc} $flags -Wno-unused-parameter \
 ${CC:-cc} $flags -Wno-unused-parameter -Wno-unused-function -Wno-unused-variable \
     -Itests/mca/command_stubs -Itests/mca/stubs -Isrc/usb -Isrc -Isrc/ps1 -Isrc/ps2 \
     src/usb/mca_protocol.c src/usb/mca_bridge.c \
-    src/ps1/ps1_card_backend_mca.c src/ps1/ps1_mc_data_interface.c src/bigmem.c \
+    src/ps1/ps1_card_backend_mca.c src/ps1/card_emu/ps1_mc_data_interface.c src/bigmem.c \
     tests/mca/test_ps1_commands.c "$section_gc" -o "$out/ps1_commands"
 ${CC:-cc} $flags -Itests/mca/device_stubs -Itests/mca/stubs -Isrc -Isrc/usb \
     src/usb/mca_device.c src/usb/mca_protocol.c src/usb/mca_bridge.c \
@@ -44,7 +44,7 @@ ${CC:-cc} $flags -Wno-unused-parameter -Wno-unused-function \
 ${CC:-cc} $flags -Wno-unused-parameter -Wno-unused-function \
     -Itests/mca/command_stubs -Isrc -Itests/mca/stubs -Isrc/ps1 -Isrc/usb -Isrc/wear_leveling \
     -Iext/inih -Iext/ESP8266SdFatWrapper/include -include stdio.h \
-    src/settings.c src/ps1/ps1_mmce.c tests/mca/test_mode_reset.c "$section_gc" -o "$out/mode_reset"
+    src/settings.c src/ps1/mmce/ps1_mmce.c tests/mca/test_mode_reset.c "$section_gc" -o "$out/mode_reset"
 if [ "$#" -eq 0 ]; then
     set -- comms bridge bridge_threads page device protocol protocol_debug device_protocol backends selector ps3mca_commands ps1_commands ps1_dma_order mode_reset
 fi

@@ -12,7 +12,7 @@
 #if WITH_GUI
 #include "gui.h"
 #endif
-#include "ps1/ps1_mmce.h"
+#include "ps1/mmce/ps1_mmce.h"
 #include "ps2/mmceman/ps2_mmceman.h"
 #include "ps2/ps2_cardman.h"
 #include "sd.h"

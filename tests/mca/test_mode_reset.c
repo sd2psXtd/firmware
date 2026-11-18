@@ -5,8 +5,8 @@
 #include <string.h>
 
 #include "ps1/ps1_cardman.h"
-#include "ps1/ps1_mmce.h"
-#include "ps1/ps1_card_backend.h"
+#include "ps1/mmce/ps1_mmce.h"
+#include "ps1/card_emu/ps1_card_backend.h"
 #include "settings.h"
 #include "wear_leveling/wear_leveling.h"
 #include "sd.h"

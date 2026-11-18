@@ -1,6 +1,6 @@
 #include <stdio.h>
 #include "pico.h"
-#include "ps1/ps1_card_backend_pio.c"
+#include "ps1/card_emu/ps1_card_backend_pio.c"
 
 volatile bool ps1_card_active;
 volatile int ps1_mc_reset, ps1_mc_exit_request;

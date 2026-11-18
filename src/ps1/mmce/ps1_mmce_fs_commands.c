@@ -1,5 +1,5 @@
 #include "ps1_mmce_fs_commands.h"
-#include "ps1_card_backend.h"
+#include "ps1/card_emu/ps1_card_backend.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -8,7 +8,7 @@
 
 #include "pico.h"
 #include "pico/critical_section.h"
-#include "ps1_memory_card.h"
+#include "ps1/card_emu/ps1_memory_card.h"
 #include "ps1_mmce_fs.h"
 #include "ps1_mmce_fs_disc.h"
 

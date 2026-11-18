@@ -7,7 +7,7 @@
 #define cmd_reader ps1_cmd_reader
 #define dat_writer ps1_dat_writer
 #define callbacks ps1_callbacks
-#include "ps1/ps1_card_backend_pio.c"
+#include "ps1/card_emu/ps1_card_backend_pio.c"
 #undef callbacks
 #undef dat_writer
 #undef cmd_reader

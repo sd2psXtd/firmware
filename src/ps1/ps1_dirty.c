@@ -1,6 +1,6 @@
 #include "ps1_dirty.h"
 #include "ps1_cardman.h"
-#include "ps1_mc_data_interface.h"
+#include "ps1/card_emu/ps1_mc_data_interface.h"
 #include "debug.h"
 #ifdef WITH_PSRAM
 #include <psram/psram.h>

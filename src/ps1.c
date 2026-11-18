@@ -3,7 +3,7 @@
 #include <settings.h>
 #include <stdio.h>
 #include "pico/multicore.h"
-#include "ps1_mc_data_interface.h"
+#include "card_emu/ps1_mc_data_interface.h"
 #include "debug.h"
 
 #if WITH_LED
@@ -19,10 +19,10 @@
 #include "ps1.h"
 #include "ps1_cardman.h"
 #include "ps1_dirty.h"
-#include "ps1_memory_card.h"
-#include "ps1_card_backend.h"
-#include "ps1_mmce.h"
-#include "ps1_mmce_fs.h"
+#include "card_emu/ps1_memory_card.h"
+#include "card_emu/ps1_card_backend.h"
+#include "mmce/ps1_mmce.h"
+#include "mmce/ps1_mmce_fs.h"
 
 
 #ifdef PMC_BUTTONS

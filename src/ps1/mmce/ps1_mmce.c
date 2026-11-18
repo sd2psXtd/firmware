@@ -1,15 +1,15 @@
 
 #include <input.h>
 #include "pico/time.h"
-#include "ps1_mc_data_interface.h"
-#include "ps1_memory_card.h"
+#include "ps1/card_emu/ps1_mc_data_interface.h"
+#include "ps1/card_emu/ps1_memory_card.h"
 #include "ps1_cardman.h"
 #include "ps1_mmce.h"
 #include "ps1_mmce_fs.h"
 #include "debug.h"
 #include "game_db/game_db.h"
 #include "settings.h"
-#include "ps1_card_backend.h"
+#include "ps1/card_emu/ps1_card_backend.h"
 
 #if WITH_GUI
 #include <gui.h>

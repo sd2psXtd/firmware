@@ -5,7 +5,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <unistd.h>
-#include "ps1/ps1_memory_card.c"
+#include "ps1/card_emu/ps1_memory_card.c"
 
 static atomic_uint initialized, started, stopped, deinitialized;
 static atomic_uint fs_aborted;

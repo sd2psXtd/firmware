@@ -2,7 +2,7 @@
 
 #include <debug.h>
 #include <game_db/game_db.h>
-#include <ps1/ps1_mmce.h>
+#include <ps1/mmce/ps1_mmce.h>
 #include <ps2/card_emu/ps2_mc_data_interface.h>
 #include <ps2/mmceman/ps2_mmceman.h>
 #include <ps2/history_tracker/ps2_history_tracker.h>
@@ -26,7 +26,7 @@
 #include "keystore.h"
 #include "oled.h"
 #include "ps1/ps1_cardman.h"
-#include "ps1/ps1_mc_data_interface.h"
+#include "ps1/card_emu/ps1_mc_data_interface.h"
 #include "ps2/ps2_cardman.h"
 #include "splash.h"
 #include "settings.h"

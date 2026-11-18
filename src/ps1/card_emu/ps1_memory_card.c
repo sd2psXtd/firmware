@@ -3,9 +3,9 @@
 #include "pico/multicore.h"
 #include "ps1_mc_data_interface.h"
 #include "ps1_mc_internal.h"
-#include "ps1_mmce.h"
-#include "ps1_mmce_fs.h"
-#include "ps1_mmce_fs_commands.h"
+#include "ps1/mmce/ps1_mmce.h"
+#include "ps1/mmce/ps1_mmce_fs.h"
+#include "ps1/mmce/ps1_mmce_fs_commands.h"
 #include "string.h"
 #include <settings.h>
 #include <stdbool.h>
@@ -13,7 +13,7 @@
 
 #include "config.h"
 #include "debug.h"
-#include "ps1/ps1_memory_card.h"
+#include "ps1/card_emu/ps1_memory_card.h"
 #include "ps1_card_backend.h"
 
 static uint64_t us_startup;
