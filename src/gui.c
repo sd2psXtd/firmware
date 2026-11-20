@@ -29,12 +29,10 @@
 #include "ps1/ps1_cardman.h"
 #include "ps1/ps1_mc_data_interface.h"
 #include "ps2/ps2_cardman.h"
-#include "sd.h"
 #include "splash.h"
 #include "settings.h"
-#include "ui_menu.h"
+#include "gui_menu.h"
 #include "ui_theme_mono.h"
-#include "version/version.h"
 
 #if LOG_LEVEL_GUI == 0
     #define log(x...)
@@ -47,54 +45,16 @@ static uint64_t time_screen;
 /* Displays the line at the bottom for long pressing buttons */
 static lv_obj_t *g_navbar, *g_progress_bar, *g_progress_text, *g_progress_pct, *g_write_indicator;
 
-static lv_obj_t *scr_card_switch, *scr_main, *scr_splash, *scr_menu, *menu, *main_page;
+static lv_obj_t *scr_card_switch, *scr_main, *scr_splash, *scr_menu;
 static lv_obj_t *main_status, *main_capacity;
 static lv_style_t style_inv, main_scroll_style;
 static lv_anim_t main_scroll_animation;
-static lv_obj_t *scr_main_idx_lbl, *scr_main_channel_lbl, *src_main_title_lbl, *lbl_ps1_autoboot, *lbl_ps1_game_id, *lbl_ps1_controllercombo,
-    *lbl_ps2_autoboot, *lbl_ps2_cardsize, *lbl_ps2_variant, *lbl_ps2_game_id, *lbl_civ_err, *contrast_lbl, *vcomh_lbl, *lbl_mode, *lbl_scrn_flip, *lbl_usb_mode;
-
-typedef struct {
-    const char *title;
-    const uint8_t *choices;
-    size_t choice_count;
-    uint8_t (*get_timeout)(void);
-    void (*set_timeout)(uint8_t);
-    lv_obj_t *page, *value_label;
-} display_timer_menu_t;
-
-static const uint8_t auto_off_delays[] = {0, 5, 15, 30, 60, 120};
-static const uint8_t dim_delays[] = {0, 10, 20, 60};
-static display_timer_menu_t auto_off_menu = {
-    .title = "Auto off", .choices = auto_off_delays, .choice_count = sizeof(auto_off_delays),
-    .get_timeout = settings_get_display_timeout, .set_timeout = settings_set_display_timeout,
-};
-static display_timer_menu_t dim_menu = {
-    .title = "Dim after", .choices = dim_delays, .choice_count = sizeof(dim_delays),
-    .get_timeout = settings_get_display_dim_timeout, .set_timeout = settings_set_display_dim_timeout,
-};
-
-static struct {
-    uint16_t value;
-    lv_obj_t *selection_lbl;
-} cardsize_options[8];
-
-static struct {
-    uint8_t value;
-    uint8_t label_value;
-    lv_obj_t *selection_lbl;
-} contrast_options[10];
-
-static struct {
-    uint8_t value;
-    char label_text[4];
-    char selection_text[16];
-    lv_obj_t *selection_lbl;
-} vcomh_options[3];
+static lv_obj_t *scr_main_idx_lbl, *scr_main_channel_lbl, *src_main_title_lbl;
 
 static int have_oled;
 static lv_obj_t *splash_image;
 static bool usb_screen, wait_button_release;
+static bool usb_nav_hidden;
 static enum {
     UI_STATE_SPLASH,
     UI_STATE_MAIN,
@@ -105,6 +65,7 @@ static enum {
 static int current_progress;
 static int displayed_progress = -1;
 static bool refresh_gui;
+static bool installing_exploit;
 
 #define COLOR_FG lv_color_white()
 #define COLOR_BG lv_color_black()
@@ -263,31 +224,9 @@ static lv_obj_t *ui_scr_create(void) {
     return obj;
 }
 
-/* create a navigatable UI menu container, so that the item (label) inside can be selected and clicked */
-static lv_obj_t *ui_menu_cont_create_nav(lv_obj_t *parent) {
-    lv_obj_t *cont = ui_menu_cont_create(parent);
-    lv_obj_add_flag(cont, LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_group_add_obj(lv_group_get_default(), cont);
-    return cont;
-}
-
-static lv_obj_t *ui_menu_subpage_create(lv_obj_t *menu, const char *title) {
-    lv_obj_t *page = ui_menu_page_create(menu, title);
-    lv_obj_add_flag(page, LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_obj_set_scroll_dir(page, LV_DIR_VER);
-    lv_obj_add_event_cb(page, evt_menu_page, LV_EVENT_KEY, page);
-    return page;
-}
-
 static lv_obj_t *ui_label_create(lv_obj_t *parent, const char *text) {
     lv_obj_t *label = lv_label_create(parent);
     lv_label_set_text_static(label, text ? text : "");
-    return label;
-}
-
-static lv_obj_t *ui_label_create_value(lv_obj_t *parent, const char *text) {
-    lv_obj_t *label = lv_label_create(parent);
-    lv_label_set_text(label, text);
     return label;
 }
 
@@ -298,37 +237,31 @@ static lv_obj_t *ui_label_create_at(lv_obj_t *parent, int x, int y, const char *
     return label;
 }
 
-static lv_obj_t *ui_label_create_grow(lv_obj_t *parent, const char *text) {
-    lv_obj_t *label = ui_label_create(parent, text);
-    lv_obj_set_flex_grow(label, 1);
-    return label;
-}
-
-static void scrollable_label(lv_event_t *event) {
-    if (event->code == LV_EVENT_FOCUSED)
-        lv_label_set_long_mode(event->user_data, LV_LABEL_LONG_SCROLL);
-    else
-        lv_label_set_long_mode(event->user_data, LV_LABEL_LONG_CLIP);
-}
-
-static void ui_make_scrollable(lv_obj_t *cont, lv_obj_t *label) {
-    lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
-    lv_obj_add_event_cb(cont, scrollable_label, LV_EVENT_FOCUSED, label);
-    lv_obj_add_event_cb(cont, scrollable_label, LV_EVENT_DEFOCUSED, label);
-}
-
-static lv_obj_t *ui_label_create_grow_scroll(lv_obj_t *parent, const char *text) {
-    lv_obj_t *label = ui_label_create_grow(parent, text);
-    ui_make_scrollable(parent, label);
-    return label;
-}
-
 static lv_obj_t *ui_band(lv_obj_t *parent, int y, const char *text) {
     lv_obj_t *label = ui_label_create_at(parent, 0, y, text);
     lv_obj_add_style(label, &style_inv, 0);
     lv_obj_set_size(label, DISPLAY_WIDTH, 12);
     lv_obj_set_style_pad_top(label, 2, 0);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    return label;
+}
+
+static lv_obj_t *ui_panel(lv_obj_t *parent, int x, int y, int width, int height) {
+    lv_obj_t *panel = lv_obj_create(parent);
+    lv_obj_remove_style_all(panel);
+    lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(panel, x, y);
+    lv_obj_set_size(panel, width, height);
+    lv_obj_set_style_border_width(panel, 1, 0);
+    lv_obj_set_style_border_color(panel, COLOR_FG, 0);
+    return panel;
+}
+
+static lv_obj_t *ui_panel_label(lv_obj_t *panel, int y, const char *text) {
+    lv_obj_t *label = ui_label_create(panel, text);
+    lv_obj_set_width(label, LV_PCT(100));
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, y);
     return label;
 }
 
@@ -396,6 +329,7 @@ static void gui_tick(void) {
         prev_time = now_time;
         lv_tick_inc(diff_ms);
         delay = lv_timer_handler();
+        gui_menu_collect();
     } else {
         // log(LOG_TRACE, "%s delay %u not reached\n", __func__, delay);
     }
@@ -414,64 +348,6 @@ static void reload_card_cb(int progress, bool done) {
     }
 }
 
-static void ui_update_display_timer(display_timer_menu_t *timer) {
-    unsigned current = timer->get_timeout();
-    if (current)
-        lv_label_set_text_fmt(timer->value_label, "%us >", current);
-    else
-        lv_label_set_text_static(timer->value_label, "Off >");
-
-    for (size_t i = 0; i < timer->choice_count; ++i) {
-        lv_obj_t *label = lv_obj_get_child(lv_obj_get_child(timer->page, i), 0);
-        unsigned delay = timer->choices[i];
-        char mark = delay == current ? '>' : ' ';
-        if (delay)
-            lv_label_set_text_fmt(label, "%c %us", mark, delay);
-        else
-            lv_label_set_text_static(label, current ? "  Off" : "> Off");
-    }
-}
-
-static void ui_set_display_contrast(uint8_t display_contrast) {
-    char text[8];
-
-    for (size_t i = 0; i < ARRAY_SIZE(contrast_options); i++) {
-        if (contrast_options[i].value == display_contrast) {
-            snprintf(text, sizeof(text), "%hhu%% >", contrast_options[i].label_value), lv_label_set_text(contrast_lbl, text);
-
-            snprintf(text, sizeof(text), "> %hhu%%", contrast_options[i].label_value), lv_label_set_text(contrast_options[i].selection_lbl, text);
-        } else {
-            snprintf(text, sizeof(text), "  %hhu%%", contrast_options[i].label_value), lv_label_set_text(contrast_options[i].selection_lbl, text);
-        }
-    }
-}
-
-static void ui_set_cardsize(void) {
-    for (size_t i = 0; i < ARRAY_SIZE(cardsize_options); i++) {
-        uint8_t value = cardsize_options[i].value;
-        char text[10] = {};
-        if (value <= 8)
-            snprintf(text, ARRAY_SIZE(text), "%c %u MB", settings_get_ps2_cardsize() == value ? '>' : ' ', value);
-        else
-            snprintf(text, ARRAY_SIZE(text), "%c %u MB*", settings_get_ps2_cardsize() == value ? '>' : ' ', value);
-        lv_label_set_text(cardsize_options[i].selection_lbl, text);
-    }
-}
-
-static void ui_set_display_vcomh(uint8_t display_vcomh) {
-    char text[16];
-
-    for (size_t i = 0; i < ARRAY_SIZE(vcomh_options); i++) {
-        if (vcomh_options[i].value == display_vcomh) {
-            snprintf(text, sizeof(text), "%s >", vcomh_options[i].label_text), lv_label_set_text(vcomh_lbl, text);
-
-            snprintf(text, sizeof(text), "> %s", vcomh_options[i].selection_text), lv_label_set_text(vcomh_options[i].selection_lbl, text);
-        } else {
-            snprintf(text, sizeof(text), "  %s", vcomh_options[i].selection_text), lv_label_set_text(vcomh_options[i].selection_lbl, text);
-        }
-    }
-}
-
 static void evt_scr_main(lv_event_t *event) {
     if (event->code == LV_EVENT_KEY) {
         uint32_t key = lv_indev_get_key(lv_indev_get_act());
@@ -479,8 +355,7 @@ static void evt_scr_main(lv_event_t *event) {
         if (key == INPUT_KEY_MENU) {
             log(LOG_INFO, "activate menu!\n");
             lv_scr_load(scr_menu);
-            ui_menu_set_page(menu, NULL);
-            ui_menu_set_page(menu, main_page);
+            gui_menu_reset();
             lv_event_stop_bubbling(event);
             ui_state = UI_STATE_MENU;
         }
@@ -523,38 +398,6 @@ static void evt_scr_menu(lv_event_t *event) {
     }
 }
 
-void evt_menu_page(lv_event_t *event) {
-    if (event->code == LV_EVENT_KEY) {
-        lv_obj_t *page = event->user_data;
-        uint32_t key = lv_indev_get_key(lv_indev_get_act());
-        lv_obj_t *cur = lv_group_get_focused(lv_group_get_default());
-        if (lv_obj_get_parent(cur) != page)
-            return;
-        int idx = (int)lv_obj_get_index(cur);
-        int count = (int)lv_obj_get_child_cnt(page);
-        if (key == INPUT_KEY_PREV || key == INPUT_KEY_NEXT) {
-            lv_obj_t *next = key == INPUT_KEY_PREV
-                ? ui_menu_find_prev_focusable(page, (idx + count - 1) % count)
-                : ui_menu_find_next_focusable(page, (idx + 1) % count);
-            lv_group_focus_obj(next);
-            lv_obj_scroll_to_view(next, LV_ANIM_OFF);
-            lv_event_stop_bubbling(event);
-        } else if (key == INPUT_KEY_ENTER) {
-            lv_event_send(cur, LV_EVENT_CLICKED, NULL);
-            lv_event_stop_bubbling(event);
-        } else if (key == INPUT_KEY_BACK) {
-            /* going back from the root page - let it handle in evt_scr_menu */
-            if (ui_menu_get_cur_main_page(menu) == main_page)
-                return;
-            ui_menu_go_back(menu);
-            lv_obj_scroll_to_y(page, 0, false);  // reset scroll on the way out
-            lv_event_stop_bubbling(event);
-        } else if (key == INPUT_KEY_MENU) {
-            lv_obj_scroll_to_y(page, 0, false);  // reset scroll on the way out
-        }
-    }
-}
-
 static void update_main_status(void) {
     if (!main_status)
         return;
@@ -587,198 +430,40 @@ static void update_main_status(void) {
         lv_label_set_text_static(main_capacity, mca ? ICON_MCA "--" : ICON_CARD "--");
 }
 
-static void evt_go_back(lv_event_t *event) {
-    ui_menu_go_back(menu);
-    lv_event_stop_bubbling(event);
-}
-
-static void evt_screen_flip(lv_event_t *event) {
-    bool current = settings_get_display_flipped();
-    settings_set_display_flipped(!current);
-    oled_flip(!current);
-    input_flip();
-    lv_label_set_text(lbl_scrn_flip, !current ? "Yes" : "No");
-    lv_event_stop_bubbling(event);
-}
-
-static void evt_ps1_autoboot(lv_event_t *event) {
-    bool current = settings_get_ps1_autoboot();
-    settings_set_ps1_autoboot(!current);
-    lv_label_set_text(lbl_ps1_autoboot, !current ? "Yes" : "No");
-    lv_event_stop_bubbling(event);
-}
-
-static void evt_ps1_gameid(lv_event_t *event) {
-    bool current = settings_get_ps1_game_id();
-    settings_set_ps1_game_id(!current);
-    lv_label_set_text(lbl_ps1_game_id, !current ? "Yes" : "No");
-    lv_event_stop_bubbling(event);
-}
-
-static void evt_ps1_controllercombo(lv_event_t *event) {
-    bool current = settings_get_ps1_controllercombo();
-    settings_set_ps1_controllercombo(!current);
-    lv_label_set_text(lbl_ps1_controllercombo, !current ? "Yes" : "No");
-    lv_event_stop_bubbling(event);
-}
-
-static void evt_ps2_autoboot(lv_event_t *event) {
-    bool current = settings_get_ps2_autoboot();
-    settings_set_ps2_autoboot(!current);
-    lv_label_set_text(lbl_ps2_autoboot, !current ? "Yes" : "No");
-    lv_event_stop_bubbling(event);
-}
-
-static void evt_ps2_gameid(lv_event_t *event) {
-    bool current = settings_get_ps2_game_id();
-    settings_set_ps2_game_id(!current);
-    lv_label_set_text(lbl_ps2_game_id, !current ? "Yes" : "No");
-    lv_event_stop_bubbling(event);
-}
-
-static void evt_set_ps2_cardsize(lv_event_t *event) {
-    uint8_t cardsize = (uint8_t)(intptr_t)event->user_data;
-    settings_set_ps2_cardsize(cardsize);
-
-    char text[10] = {};
-    if (cardsize <= 8)
-        snprintf(text, ARRAY_SIZE(text), "%u MB>", cardsize);
-    else
-        snprintf(text, ARRAY_SIZE(text), "%u MB*>", cardsize);
-    lv_label_set_text(lbl_ps2_cardsize, text);
-    ui_set_cardsize();
-    ui_menu_go_back(menu);
-}
-
-static void evt_do_civ_deploy(lv_event_t *event) {
-    (void)event;
-
-    int ret = keystore_deploy();
-    if (ret == 0) {
-        lv_label_set_text(lbl_civ_err, "Success!\n");
-    } else {
-        lv_label_set_text(lbl_civ_err, keystore_error(ret));
-    }
-    refresh_gui = true;
-}
-
-static void evt_switch_to_ps1(lv_event_t *event) {
-    (void)event;
-
-    settings_set_mode(MODE_PS1);
-    lv_label_set_text(lbl_mode, "PS1");
+void gui_menu_select_mode(uint8_t mode) {
+    settings_set_mode(mode);
     gui_request_refresh();
-
-    /* start at the main screen */
+    if (mode == MODE_PS2) {
+        keystore_init();
+        update_main_status();
+    }
     ui_state = UI_STATE_MAIN;
 }
 
-static void evt_switch_variant(lv_event_t *event) {
-    (void)event;
-    int variant = (intptr_t)event->user_data;
-
+void gui_menu_select_variant(int variant) {
     ps2_cardman_set_variant(variant);
-
     update_main_status();
-
-    {
-        if (settings_get_ps2_variant() == PS2_VARIANT_RETAIL)
-            lv_label_set_text(lbl_ps2_variant, "Retail>");
-        else if (settings_get_ps2_variant() == PS2_VARIANT_PROTO)
-            lv_label_set_text(lbl_ps2_variant, "Proto>");
-        else if (settings_get_ps2_variant() == PS2_VARIANT_COH)
-            lv_label_set_text(lbl_ps2_variant, "Arcade>");
-        else if (settings_get_ps2_variant() == PS2_VARIANT_SC2)
-            lv_label_set_text(lbl_ps2_variant, "Conquest>");
-    }
-
     gui_request_refresh();
-
-
-    /* start at the main screen */
     ui_state = UI_STATE_MAIN;
 }
 
-static void evt_switch_to_ps2(lv_event_t *event) {
-    (void)event;
-
-    settings_set_mode(MODE_PS2);
-    lv_label_set_text(lbl_mode, "PS2");
-    gui_request_refresh();
-    keystore_init();
-
-    update_main_status();
-
-    /* start at the main screen */
-    ui_state = UI_STATE_MAIN;
+const char *gui_menu_deploy_civ(void) {
+    int result = keystore_deploy();
+    refresh_gui = true;
+    return result == 0 ? "Success!\n" : keystore_error(result);
 }
 
-static void evt_set_usb_mode(lv_event_t *event) {
-    settings_set_usb_mode((intptr_t)event->user_data);
-    gui_mca_mode_changed();
-    ui_menu_go_back(menu);
-    lv_event_stop_bubbling(event);
+void gui_menu_start_usb_storage(void) {
+    if (settings_get_usb_mode(true) == USB_MODE_MASS)
+        return;
+    settings_set_usb_mode(USB_MODE_MASS);
+    gui_usb_storage(true);
 }
 
 void gui_mca_mode_changed(void) {
-    if (lbl_usb_mode)
-        lv_label_set_text(lbl_usb_mode, settings_get_mca_enabled() ? "MCA>" : "Serial>");
+    gui_menu_refresh_usb();
     update_main_status();
     gui_request_refresh();
-}
-
-static void evt_set_display_timeout(lv_event_t *event) {
-    display_timer_menu_t *timer = event->user_data;
-    timer->set_timeout(timer->choices[lv_obj_get_index(lv_event_get_current_target(event))]);
-    ui_update_display_timer(timer);
-}
-
-static void create_display_timer_menu(lv_obj_t *display_page, display_timer_menu_t *timer) {
-    timer->page = ui_menu_subpage_create(menu, timer->title);
-    for (size_t i = 0; i < timer->choice_count; ++i) {
-        lv_obj_t *row = ui_menu_cont_create_nav(timer->page);
-        ui_label_create_grow(row, NULL);
-        lv_obj_add_event_cb(row, evt_set_display_timeout, LV_EVENT_CLICKED, timer);
-    }
-    lv_obj_t *row = ui_menu_cont_create_nav(display_page);
-    ui_label_create_grow(row, timer->title);
-    timer->value_label = ui_label_create(row, NULL);
-    ui_menu_set_load_page_event(menu, row, timer->page);
-    ui_update_display_timer(timer);
-}
-
-static void evt_set_display_contrast(lv_event_t *event) {
-    uint8_t display_contrast = (uint8_t)(intptr_t)event->user_data;
-    settings_set_display_contrast(display_contrast);
-    oled_set_contrast(display_contrast);
-    ui_set_display_contrast(display_contrast);
-}
-
-static void evt_set_display_vcomh(lv_event_t *event) {
-    uint8_t display_vcomh = (uint8_t)(intptr_t)event->user_data;
-    settings_set_display_vcomh(display_vcomh);
-    oled_set_vcomh(display_vcomh);
-    ui_set_display_vcomh(display_vcomh);
-}
-
-
-static lv_obj_t *ui_panel(lv_obj_t *parent, int x, int y, int width, int height) {
-    lv_obj_t *panel = lv_obj_create(parent);
-    lv_obj_remove_style_all(panel);
-    lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_pos(panel, x, y);
-    lv_obj_set_size(panel, width, height);
-    lv_obj_set_style_border_width(panel, 1, 0);
-    lv_obj_set_style_border_color(panel, COLOR_FG, 0);
-    return panel;
-}
-
-static lv_obj_t *ui_panel_label(lv_obj_t *panel, int y, const char *text) {
-    lv_obj_t *label = ui_label_create(panel, text);
-    lv_obj_set_width(label, LV_PCT(100));
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, y);
-    return label;
 }
 
 static void create_main_screen(void) {
@@ -846,327 +531,6 @@ static void create_cardswitch_screen(void) {
     g_progress_text = ui_label_create_at(scr_card_switch, 4, 51, "");
 }
 
-static void evt_usb_storage(lv_event_t *event) {
-    (void)event;
-    if (settings_get_usb_mode(true) == USB_MODE_MASS) return;
-    settings_set_usb_mode(USB_MODE_MASS);
-    gui_usb_storage(true);
-}
-
-static void create_menu_screen(void) {
-    /* Menu screen accessible by pressing the menu button at main */
-    scr_menu = ui_scr_create();
-    lv_obj_add_event_cb(scr_menu, evt_scr_menu, LV_EVENT_ALL, NULL);
-
-    menu = ui_menu_create(scr_menu);
-    lv_obj_add_flag(menu, LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_obj_set_size(menu, DISPLAY_WIDTH, DISPLAY_HEIGHT - 2);
-    lv_obj_t *header = ui_menu_get_main_header(menu);
-    lv_obj_set_height(header, 12);
-
-    lv_obj_t *cont;
-
-    /* deploy submenu */
-    lv_obj_t *mode_page = ui_menu_subpage_create(menu, "Mode");
-    {
-        lv_obj_t *ps2_switch_warn = ui_menu_subpage_create(menu, "Switch to PS2");
-        {
-            cont = ui_menu_cont_create(ps2_switch_warn);
-            ui_label_create_grow(cont, "PS2 mode can\ndamage a PS1.");
-
-            cont = ui_menu_cont_create_nav(ps2_switch_warn);
-            ui_label_create(cont, "Confirm");
-            lv_obj_add_event_cb(cont, evt_switch_to_ps2, LV_EVENT_CLICKED, NULL);
-
-            cont = ui_menu_cont_create_nav(ps2_switch_warn);
-            ui_label_create(cont, "Back");
-            lv_obj_add_event_cb(cont, evt_go_back, LV_EVENT_CLICKED, NULL);
-        }
-
-        cont = ui_menu_cont_create_nav(mode_page);
-        ui_label_create(cont, "PS1");
-        lv_obj_add_event_cb(cont, evt_switch_to_ps1, LV_EVENT_CLICKED, NULL);
-
-        cont = ui_menu_cont_create_nav(mode_page);
-        ui_label_create(cont, "PS2");
-        ui_menu_set_load_page_event(menu, cont, ps2_switch_warn);
-    }
-
-    /* display / contrast submenu */
-    lv_obj_t *contrast_page = ui_menu_subpage_create(menu, "Contrast");
-    {
-
-        for (size_t i = 0; i < ARRAY_SIZE(contrast_options); i++) {
-            uint8_t percentage = (uint8_t)((i + 1) * 10);
-            uint8_t value = (uint8_t)((255 * percentage) / 100);
-            contrast_options[i].value = value;
-            contrast_options[i].label_value = percentage;
-
-            cont = ui_menu_cont_create_nav(contrast_page);
-            contrast_options[i].selection_lbl = ui_label_create_grow(cont, NULL);
-            lv_obj_add_event_cb(cont, evt_set_display_contrast, LV_EVENT_CLICKED, (void *)(intptr_t)value);
-        }
-    }
-
-    /* display / vcomh submenu */
-    lv_obj_t *vcomh_page = ui_menu_subpage_create(menu, "VCOMH");
-    {
-        vcomh_options[0].value = 0x00;
-        vcomh_options[1].value = 0x20;
-        vcomh_options[2].value = 0x30;
-
-        strcpy(vcomh_options[0].label_text, "00h");
-        strcpy(vcomh_options[1].label_text, "20h");
-        strcpy(vcomh_options[2].label_text, "30h");
-
-        strcpy(vcomh_options[0].selection_text, "0.65 x VCC");
-        strcpy(vcomh_options[1].selection_text, "0.77 x VCC");
-        strcpy(vcomh_options[2].selection_text, "0.83 x VCC");
-
-        for (size_t i = 0; i < ARRAY_SIZE(vcomh_options); i++) {
-            cont = ui_menu_cont_create_nav(vcomh_page);
-            vcomh_options[i].selection_lbl = ui_label_create_grow(cont, vcomh_options[i].label_text);
-            lv_obj_add_event_cb(cont, evt_set_display_vcomh, LV_EVENT_CLICKED, (void *)(intptr_t)vcomh_options[i].value);
-        }
-    }
-
-    /* display config */
-    lv_obj_t *display_page = ui_menu_subpage_create(menu, "Display");
-    {
-        create_display_timer_menu(display_page, &auto_off_menu);
-        create_display_timer_menu(display_page, &dim_menu);
-
-        cont = ui_menu_cont_create_nav(display_page);
-        ui_label_create_grow(cont, "Contrast");
-        contrast_lbl = ui_label_create(cont, NULL);
-        ui_menu_set_load_page_event(menu, cont, contrast_page);
-        ui_set_display_contrast(settings_get_display_contrast());
-
-        cont = ui_menu_cont_create_nav(display_page);
-        ui_label_create_grow(cont, "VCOMH");
-        vcomh_lbl = ui_label_create(cont, NULL);
-        ui_menu_set_load_page_event(menu, cont, vcomh_page);
-        ui_set_display_vcomh(settings_get_display_vcomh());
-
-        cont = ui_menu_cont_create_nav(display_page);
-        ui_label_create_grow(cont, "Flip");
-        lbl_scrn_flip = ui_label_create(cont, settings_get_display_flipped() ? " Yes" : " No");
-        lv_obj_add_event_cb(cont, evt_screen_flip, LV_EVENT_CLICKED, NULL);
-    }
-
-    /* ps1 */
-    lv_obj_t *ps1_page = ui_menu_subpage_create(menu, "PS1 Settings");
-    {
-        cont = ui_menu_cont_create_nav(ps1_page);
-        ui_label_create_grow_scroll(cont, "Autoboot");
-        lbl_ps1_autoboot = ui_label_create(cont, settings_get_ps1_autoboot() ? " Yes" : " No");
-        lv_obj_add_event_cb(cont, evt_ps1_autoboot, LV_EVENT_CLICKED, NULL);
-
-        cont = ui_menu_cont_create_nav(ps1_page);
-        ui_label_create_grow_scroll(cont, "Game ID");
-        lbl_ps1_game_id = ui_label_create(cont, settings_get_ps1_game_id() ? " Yes" : " No");
-        lv_obj_add_event_cb(cont, evt_ps1_gameid, LV_EVENT_CLICKED, NULL);
-
-        cont = ui_menu_cont_create_nav(ps1_page);
-        ui_label_create_grow_scroll(cont, "Combos");
-        lbl_ps1_controllercombo = ui_label_create(cont, settings_get_ps1_controllercombo() ? " Yes" : " No");
-        lv_obj_add_event_cb(cont, evt_ps1_controllercombo, LV_EVENT_CLICKED, NULL);
-    }
-
-    /* ps2 */
-    lv_obj_t *ps2_page = ui_menu_subpage_create(menu, "PS2 Settings");
-    {
-        /* deploy submenu */
-        lv_obj_t *civ_page = ui_menu_subpage_create(menu, "Deploy CIV.bin");
-        {
-            cont = ui_menu_cont_create(civ_page);
-            lbl_civ_err = ui_label_create(cont, "");
-
-            cont = ui_menu_cont_create_nav(civ_page);
-            ui_label_create(cont, "Back");
-            lv_obj_add_event_cb(cont, evt_go_back, LV_EVENT_CLICKED, NULL);
-        }
-
-        /* cardsize submenu */
-        lv_obj_t *cardsize_page = ui_menu_subpage_create(menu, "Default Size");
-        {
-            cardsize_options[0].value = 1;
-            cardsize_options[1].value = 2;
-            cardsize_options[2].value = 4;
-            cardsize_options[3].value = 8;
-            cardsize_options[4].value = 16;
-            cardsize_options[5].value = 32;
-            cardsize_options[6].value = 64;
-            cardsize_options[7].value = 128;
-
-            for (size_t i = 0; i < ARRAY_SIZE(cardsize_options); i++) {
-                uint8_t value = cardsize_options[i].value;
-                cont = ui_menu_cont_create_nav(cardsize_page);
-                cardsize_options[i].selection_lbl = ui_label_create_grow(cont, NULL);
-                lv_obj_add_event_cb(cont, evt_set_ps2_cardsize, LV_EVENT_CLICKED, (void *)(intptr_t)value);
-            }
-        }
-
-        ui_set_cardsize();
-
-        /* Variant submenu */
-        lv_obj_t *variant_page = ui_menu_subpage_create(menu, "Variant");
-        {
-            cont = ui_menu_cont_create_nav(variant_page);
-            ui_label_create(cont, "Retail");
-            lv_obj_add_event_cb(cont, evt_switch_variant, LV_EVENT_CLICKED, (void*)(intptr_t)PS2_VARIANT_RETAIL);
-
-            cont = ui_menu_cont_create_nav(variant_page);
-            ui_label_create(cont, "Proto");
-            lv_obj_add_event_cb(cont, evt_switch_variant, LV_EVENT_CLICKED, (void*)(intptr_t)PS2_VARIANT_PROTO);
-
-            cont = ui_menu_cont_create_nav(variant_page);
-            ui_label_create(cont, "Arcade");
-            lv_obj_add_event_cb(cont, evt_switch_variant, LV_EVENT_CLICKED, (void*)(intptr_t)PS2_VARIANT_COH);
-
-            cont = ui_menu_cont_create_nav(variant_page);
-            ui_label_create(cont, "Conquest");
-            lv_obj_add_event_cb(cont, evt_switch_variant, LV_EVENT_CLICKED, (void*)(intptr_t)PS2_VARIANT_SC2);
-        }
-        {
-            char text[10] = {};
-            if (settings_get_ps2_variant() == PS2_VARIANT_RETAIL)
-                snprintf(text, ARRAY_SIZE(text), "Retail>");
-            else if (settings_get_ps2_variant() == PS2_VARIANT_PROTO)
-                snprintf(text, ARRAY_SIZE(text), "Proto>");
-            else if (settings_get_ps2_variant() == PS2_VARIANT_COH)
-                snprintf(text, ARRAY_SIZE(text), "Arcade>");
-            else if (settings_get_ps2_variant() == PS2_VARIANT_SC2)
-                snprintf(text, ARRAY_SIZE(text), "Conquest>");
-            cont = ui_menu_cont_create_nav(ps2_page);
-            ui_label_create_grow(cont, "Variant");
-            lbl_ps2_variant = ui_label_create_value(cont, text);
-            ui_menu_set_load_page_event(menu, cont, variant_page);
-        }
-
-
-        cont = ui_menu_cont_create_nav(ps2_page);
-        ui_label_create_grow_scroll(cont, "Autoboot");
-        lbl_ps2_autoboot = ui_label_create(cont, settings_get_ps2_autoboot() ? " Yes" : " No");
-        lv_obj_add_event_cb(cont, evt_ps2_autoboot, LV_EVENT_CLICKED, NULL);
-
-        cont = ui_menu_cont_create_nav(ps2_page);
-        ui_label_create_grow_scroll(cont, "Game ID");
-        lbl_ps2_game_id = ui_label_create(cont, settings_get_ps2_game_id() ? " Yes" : " No");
-        lv_obj_add_event_cb(cont, evt_ps2_gameid, LV_EVENT_CLICKED, NULL);
-
-        cont = ui_menu_cont_create_nav(ps2_page);
-        ui_label_create_grow(cont, "Deploy CIV.bin");
-        ui_label_create(cont, ">");
-        ui_menu_set_load_page_event(menu, cont, civ_page);
-        lv_obj_add_event_cb(cont, evt_do_civ_deploy, LV_EVENT_CLICKED, NULL);
-
-        {
-            char text[10] = {};
-            if (settings_get_ps2_cardsize() <= 8)
-                snprintf(text, ARRAY_SIZE(text), "%u MB>", settings_get_ps2_cardsize());
-            else
-                snprintf(text, ARRAY_SIZE(text), "%u MB*>", settings_get_ps2_cardsize());
-            cont = ui_menu_cont_create_nav(ps2_page);
-            ui_label_create_grow(cont, "Size");
-            lbl_ps2_cardsize = ui_label_create_value(cont, text);
-            ui_menu_set_load_page_event(menu, cont, cardsize_page);
-        }
-    }
-
-    /* Info submenu */
-    lv_obj_t *info_page = ui_menu_subpage_create(menu, "Info");
-    {
-        sd_cid_t cid = sd_get_CID();
-        char text[32];
-
-        cont = ui_menu_cont_create_nav(info_page);
-        ui_label_create_grow_scroll(cont, "Version");
-        ui_label_create(cont, sd2psx_version);
-
-        cont = ui_menu_cont_create_nav(info_page);
-        ui_label_create_grow_scroll(cont, "Commit");
-        ui_label_create(cont, sd2psx_commit);
-
-        cont = ui_menu_cont_create_nav(info_page);
-        ui_label_create_grow_scroll(cont, "Debug");
-#ifdef DEBUG_USB_UART
-        ui_label_create(cont, "Yes");
-#else
-        ui_label_create(cont, "No");
-#endif
-        snprintf(text, sizeof(text), "%04X", cid.mid);
-        cont = ui_menu_cont_create_nav(info_page);
-        ui_label_create_grow_scroll(cont, "SD MID");
-        ui_label_create_value(cont, text);
-        memset(text, 0, sizeof(text));
-
-        snprintf(text, sizeof(text), "%02X%02X", cid.oid[0], cid.oid[1]);
-        cont = ui_menu_cont_create_nav(info_page);
-        ui_label_create_grow_scroll(cont, "SD OID");
-        ui_label_create_value(cont, text);
-        memset(text, 0, sizeof(text));
-
-        snprintf(text, sizeof(text), "%02d/%04d",
-            cid.mdt_month, 2000 + ((cid.mdt_year_high << 4) | cid.mdt_year_low));
-        cont = ui_menu_cont_create_nav(info_page);
-        ui_label_create_grow_scroll(cont, "SD Date");
-        ui_label_create_value(cont, text);
-    }
-
-    lv_obj_t *usb_mode_page = ui_menu_subpage_create(menu, "USB Mode");
-    {
-        cont = ui_menu_cont_create_nav(usb_mode_page);
-        ui_label_create(cont, "Serial");
-        lv_obj_add_event_cb(cont, evt_set_usb_mode, LV_EVENT_CLICKED, (void *)(intptr_t)USB_MODE_UART);
-
-        cont = ui_menu_cont_create_nav(usb_mode_page);
-        ui_label_create(cont, "PS3 MCA");
-        lv_obj_add_event_cb(cont, evt_set_usb_mode, LV_EVENT_CLICKED, (void *)(intptr_t)USB_MODE_MCA);
-
-        cont = ui_menu_cont_create_nav(usb_mode_page);
-        ui_label_create(cont, "Mass");
-        lv_obj_add_event_cb(cont, evt_usb_storage, LV_EVENT_CLICKED, NULL);
-    }
-
-    /* Main menu */
-    main_page = ui_menu_subpage_create(menu, "Main Menu");
-    {
-        cont = ui_menu_cont_create_nav(main_page);
-        ui_label_create_grow(cont, "Boot Mode");
-        lbl_mode = ui_label_create(cont, (settings_get_mode(false) == MODE_PS1) ? "PS1" : "PS2");
-        ui_menu_set_load_page_event(menu, cont, mode_page);
-
-        cont = ui_menu_cont_create_nav(main_page);
-        ui_label_create_grow(cont, "USB Mode");
-        lbl_usb_mode = ui_label_create(cont, (settings_get_mca_enabled() ? "MCA>" : "Serial>"));
-        ui_menu_set_load_page_event(menu, cont, usb_mode_page);
-
-        cont = ui_menu_cont_create_nav(main_page);
-        ui_label_create_grow(cont, "PS1 Settings");
-        ui_label_create(cont, ">");
-        ui_menu_set_load_page_event(menu, cont, ps1_page);
-
-        cont = ui_menu_cont_create_nav(main_page);
-        ui_label_create_grow(cont, "PS2 Settings");
-        ui_label_create(cont, ">");
-        ui_menu_set_load_page_event(menu, cont, ps2_page);
-
-        cont = ui_menu_cont_create_nav(main_page);
-        ui_label_create_grow(cont, "Display");
-        ui_label_create(cont, ">");
-        ui_menu_set_load_page_event(menu, cont, display_page);
-
-        cont = ui_menu_cont_create_nav(main_page);
-        ui_label_create_grow_scroll(cont, "Info");
-        ui_label_create(cont, ">");
-        ui_menu_set_load_page_event(menu, cont, info_page);
-    }
-
-    ui_menu_set_page(menu, main_page);
-}
-
-
 static void create_splash(void) {
     // Create the splash screen object
     scr_splash = ui_scr_create();
@@ -1196,6 +560,7 @@ void gui_usb_storage(bool enabled) {
     usb_screen = enabled;
     input_flush();
     if (enabled) {
+        usb_nav_hidden = lv_obj_has_flag(g_navbar, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(g_navbar, LV_OBJ_FLAG_HIDDEN);
         splash_load_usb();
         lv_img_cache_invalidate_src(lv_img_get_src(splash_image));
@@ -1204,6 +569,7 @@ void gui_usb_storage(bool enabled) {
         oled_update_last_action_time();
         lv_refr_now(NULL);
     } else {
+        if (!usb_nav_hidden) lv_obj_clear_flag(g_navbar, LV_OBJ_FLAG_HIDDEN);
         wait_button_release = true;
         ui_state = UI_STATE_MAIN;
         refresh_gui = true;
@@ -1223,7 +589,9 @@ static void create_ui(void) {
 
     create_nav();
     create_main_screen();
-    create_menu_screen();
+    scr_menu = ui_scr_create();
+    lv_obj_add_event_cb(scr_menu, evt_scr_menu, LV_EVENT_ALL, NULL);
+    gui_menu_create(scr_menu);
     create_cardswitch_screen();
     create_splash();
 
@@ -1300,7 +668,10 @@ void gui_init(void) {
         splash_init();
 
         refresh_gui = false;
+        installing_exploit = false;
         ui_state = UI_STATE_SPLASH;
+    } else {
+        refresh_gui = true;
     }
 }
 

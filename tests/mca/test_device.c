@@ -2,7 +2,10 @@
 
 #include "device/usbd.h"
 #include "device/usbd_pvt.h"
+#include "pico/stdio_usb.h"
 #include "pico/stdio_usb/reset_interface.h"
+#include "settings.h"
+#include "usb/mca_protocol.h"
 
 #include <assert.h>
 #include <string.h>
@@ -21,11 +24,38 @@ typedef struct {
 static xfer_record_t transfers[128];
 static size_t transfer_count;
 static bool fail_next_xfer;
+static bool endpoint_busy[256];
+static int usb_mode;
+static bool usb_initialized;
+static unsigned disconnects, cdc_starts, cdc_stops, reply_drains;
+
+stdio_driver_t stdio_usb;
+int settings_get_usb_mode(bool current) { assert(current); return usb_mode; }
+bool tud_inited(void) { return usb_initialized; }
+bool tusb_init(void) {
+    assert(!usb_initialized);
+    usb_initialized = true;
+    return true;
+}
+bool tud_disconnect(void) { assert(usb_initialized); ++disconnects; return true; }
+bool tud_deinit(uint8_t rhport) { assert(rhport == 0); usb_initialized = false; return true; }
+bool stdio_usb_init(void) { assert(usb_initialized); ++cdc_starts; return true; }
+void stdio_set_driver_enabled(stdio_driver_t *driver, bool enabled) {
+    assert(driver == &stdio_usb && !enabled);
+    ++cdc_stops;
+}
+void sleep_ms(uint32_t ms) { (void)ms; }
+void mca_protocol_reset(void) {}
+void mca_protocol_drain_reply(uint32_t ms) { (void)ms; ++reply_drains; }
+
+bool usbd_edpt_busy(uint8_t rhport, uint8_t endpoint) {
+    (void)rhport;
+    return endpoint_busy[endpoint];
+}
 static unsigned bus_reset_calls;
 static unsigned in_complete_calls;
 static bool last_in_success;
 static uint32_t last_in_transferred;
-static unsigned presence_complete_calls;
 static unsigned bootsel_calls;
 static unsigned flash_reboot_calls;
 static int last_bootsel_gpio;
@@ -52,6 +82,8 @@ bool usbd_edpt_xfer(uint8_t rhport, uint8_t endpoint_address, uint8_t *buffer,
         fail_next_xfer = false;
         return false;
     }
+    assert(!endpoint_busy[endpoint_address]);
+    endpoint_busy[endpoint_address] = true;
     return true;
 }
 
@@ -76,17 +108,13 @@ static void on_in_complete(bool success, uint32_t transferred) {
     last_in_success = success;
     last_in_transferred = transferred;
 }
-static void on_presence_complete(bool success, uint32_t transferred) {
-    (void)success;
-    (void)transferred;
-    ++presence_complete_calls;
-}
 
 static const mca_device_callbacks_t callbacks = {
     .in_complete = on_in_complete,
     .bus_reset = on_bus_reset,
-    .presence_complete = on_presence_complete,
 };
+
+const mca_device_callbacks_t *mca_protocol_callbacks(void) { return &callbacks; }
 
 static usbd_class_driver_t const *driver(void) {
     uint8_t count = 0;
@@ -122,14 +150,17 @@ static uint16_t open_mca_interface(void) {
 }
 
 static void setup_mca_interface(void) {
+    memset(endpoint_busy, 0, sizeof(endpoint_busy));
     assert(open_mca_interface() == 30);
 }
 
 static void complete_in(uint32_t transferred) {
+    endpoint_busy[EP_IN] = false;
     assert(driver()->xfer_cb(0, EP_IN, XFER_RESULT_SUCCESS, transferred));
 }
 
 static void complete_interrupt(void) {
+    endpoint_busy[EP_INT] = false;
     assert(driver()->xfer_cb(0, EP_INT, XFER_RESULT_SUCCESS, 1));
 }
 
@@ -151,6 +182,7 @@ static void test_bulk_in_completion(void) {
     assert(transfers[first_call].endpoint == EP_IN);
     assert(transfers[first_call].buffer == exact_packet);
     assert(transfers[first_call].length == sizeof(exact.bytes));
+    assert(!mca_device_send(non_multiple, sizeof(non_multiple_storage.bytes)));
     complete_in(sizeof(exact.bytes));
     assert(transfer_count == first_call + 1); /* No extra packet after exact-size IN. */
     assert(in_complete_calls == 1 && last_in_success);
@@ -245,18 +277,20 @@ static void test_presence_ordering(void) {
     size_t before;
 
     transfer_count = 0;
-    presence_complete_calls = 0;
     mca_device_init(true, &callbacks);
     driver()->init();
     mca_device_set_presence(true);
     setup_mca_interface();
-    assert(transfer_count >= 2);
-    assert(transfers[1].endpoint == EP_INT && transfers[1].int_value == 1);
+    assert(transfer_count == 1);
+    assert(transfers[0].endpoint == EP_INT && transfers[0].int_value == 1);
 
     /* Removal and reinsertion happen while the initial insertion event is
      * still in flight. The host must observe insertion, removal, insertion. */
     mca_device_set_presence(false);
     mca_device_set_presence(true);
+    before = transfer_count;
+    mca_device_task();
+    assert(transfer_count == before); /* Initial event still owns INT. */
     complete_interrupt();
     mca_device_task();
     before = transfer_count;
@@ -267,7 +301,39 @@ static void test_presence_ordering(void) {
     assert(transfers[transfer_count - 1].endpoint == EP_INT);
     assert(transfers[transfer_count - 1].int_value == 1);
     complete_interrupt();
-    assert(presence_complete_calls == 3);
+    before = transfer_count;
+    mca_device_task();
+    assert(transfer_count == before); /* Already delivered: no duplicate insertion. */
+}
+
+static void test_usb_session_switch(void) {
+    usb_mode = USB_MODE_UART;
+    usb_session_prepare();
+    usb_session_start();
+    usb_session_end_mode();
+    usb_session_prepare();
+    usb_session_start();
+    assert(usb_initialized && cdc_starts == 1 && cdc_stops == 0 && disconnects == 0);
+
+    /* Settings reloaded between modes can still replace the Serial profile. */
+    usb_session_end_mode();
+    usb_mode = USB_MODE_MCA;
+    usb_session_prepare();
+    assert(!usb_initialized && mca_device_profile_is_mca() && disconnects == 1);
+    assert(cdc_stops == 1);
+    usb_session_start();
+    assert(cdc_starts == 1);
+
+    usb_mode = USB_MODE_MASS;
+    usb_session_end_mode();
+    assert(!usb_initialized && reply_drains == 1 && disconnects == 2);
+    usb_session_prepare();
+    usb_session_start();
+    assert(usb_session_get_mode() == USB_MODE_MASS && cdc_starts == 2);
+
+    /* Eject ends USB before storage deinit restores the underlying profile. */
+    usb_session_end_mode();
+    assert(!usb_initialized && cdc_stops == 2 && disconnects == 3);
 }
 
 int main(void) {
@@ -275,5 +341,6 @@ int main(void) {
     test_reset_interface_ownership();
     test_profile_switch();
     test_presence_ordering();
+    test_usb_session_switch();
     return 0;
 }
