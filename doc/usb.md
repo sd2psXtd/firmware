@@ -6,12 +6,16 @@
 
 The **USB Mode** submenu offers **Normal** (normal operation with CDC serial), **PS3** (Sony PS3 Memory Card Adaptor emulation), and **Mass** (microSD mass storage). Normal and PS3 persist through the `MCA` setting. Mass is temporary: ejecting restores the selected normal profile, and reboots never retain Mass.
 
+<img src="images/gui/menu-usb-mode.png" width="256" alt="USB Mode menu with Normal, PS3 and Mass">
+
 ## USB Mass Storage
 
 > [!CAUTION]
 > The RP2040's USB 1.1 Full Speed link is limited to 12 Mbit/s before protocol and SD-card overhead, so file transfers are substantially slower.
 
 Select **USB Mode → Mass** in the device menu or enter `set mode mass` in the serial terminal to access the entire microSD card from a computer. Card emulation stops while the USB icon is displayed, and buttons are ignored. Eject the drive on the computer to return to normal operation; suspension, inactivity, and unplugging are not eject events.
+
+<img src="images/gui/usb-storage.png" width="256" alt="USB storage screen">
 
 CDC remains available in Mass mode, with `help` and `version` commands. Commands that access files or change device state are rejected while storage owns the card. USB re-enumerates on entry and exit, so reopen the serial terminal when changing sessions. On exit the firmware remounts the card and restarts the previous console mode and USB profile.
 
