@@ -4,7 +4,7 @@
 
 ## USB Modes
 
-The **USB Mode** submenu offers **Serial** (normal operation with CDC), **PS3 MCA** (Sony adaptor emulation), and **Mass** (microSD mass storage). Serial and PS3 MCA persist through the `MCA` setting. Mass is temporary: ejecting restores the selected normal profile, and reboots never retain Mass.
+The **USB Mode** submenu offers **Normal** (normal operation with CDC serial), **PS3** (Sony PS3 Memory Card Adaptor emulation), and **Mass** (microSD mass storage). Normal and PS3 persist through the `MCA` setting. Mass is temporary: ejecting restores the selected normal profile, and reboots never retain Mass.
 
 ## USB Mass Storage
 
@@ -17,7 +17,7 @@ CDC remains available in Mass mode, with `help` and `version` commands. Commands
 
 ## General: USB-CDC Command Interface
 
-Select **USB Mode → Serial** to use the USB-CDC serial interface, which accepts simple text commands. This can be used to change cards, channels, modes, PS2 variants, or to reboot the device without using the on-device controls.
+Select **USB Mode → Normal** to use the USB-CDC serial interface, which accepts simple text commands. This can be used to change cards, channels, modes, PS2 variants, or to reboot the device without using the on-device controls.
 
 Commands are lowercase and submitted with Enter:
 
@@ -43,4 +43,4 @@ set variant <retail|proto|conquest|arcade>
 
 **PS3 MCA** mode presents the currently selected PS1 or PS2 card over USB as a Sony PS3 Memory Card Adaptor, allowing compatible software to access the emulated card. Select the card and channel using the device controls, and select PS1 or PS2 mode as appropriate.
 
-Select **USB Mode → PS3 MCA** for adaptor emulation or **USB Mode → Serial** for normal operation. These correspond to `MCA=ON` and `MCA=OFF` in the `[General]` section of the settings file. The serial command interface is unavailable while PS3 MCA mode is enabled.
+Select **USB Mode → PS3** for adaptor emulation or **USB Mode → Normal** for normal operation. These correspond to `MCA=ON` and `MCA=OFF` in the `[General]` section of the settings file. The serial command interface is unavailable while PS3 MCA mode is enabled.

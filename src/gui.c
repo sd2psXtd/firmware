@@ -33,6 +33,7 @@
 #include "settings.h"
 #include "gui_menu.h"
 #include "ui_theme_mono.h"
+#include "version/version.h"
 
 #if LOG_LEVEL_GUI == 0
     #define log(x...)
@@ -52,7 +53,7 @@ static lv_anim_t main_scroll_animation;
 static lv_obj_t *scr_main_idx_lbl, *scr_main_channel_lbl, *src_main_title_lbl;
 
 static int have_oled;
-static lv_obj_t *splash_image;
+static lv_obj_t *splash_image, *splash_version;
 static bool usb_screen, wait_button_release;
 static bool usb_nav_hidden;
 static enum {
@@ -113,69 +114,110 @@ static const lv_font_t number_font = {
 };
 
 /* Private-use characters for the OLED status icons. */
-#define ICON_PS1  "\xee\x80\x80"
-#define ICON_PS2  "\xee\x80\x81"
-#define ICON_MCA  "\xee\x80\x82"
-#define ICON_CARD "\xee\x80\x83"
-enum { MAIN_HEADER_HEIGHT = 14, STATUS_ICON_HEIGHT = 12, CONSOLE_ICON_WIDTH = 24, USB_ICON_WIDTH = 8, CARD_ICON_WIDTH = 10 };
+#define ICON_PS1      "\xee\x80\x80"
+#define ICON_PS2      "\xee\x80\x81"
+#define ICON_MCA      "\xee\x80\x82"
+#define ICON_CARD_OK  "\xee\x80\x83"
+#define ICON_CARD_ERR "\xee\x80\x84"
+enum { MAIN_HEADER_HEIGHT = 14, STATUS_ICON_HEIGHT = 12 };
 
-/* Row-major monochrome bitmaps with three bytes per row and the left pixel in bit 7.
- * References: https://commons.wikimedia.org/wiki/File:PlayStation_logo.svg
- *             https://commons.wikimedia.org/wiki/File:PlayStation_2_logo.svg
- */
-static const uint8_t console_icons[][CONSOLE_ICON_WIDTH / 8 * STATUS_ICON_HEIGHT] = {
-    { /* PlayStation symbol */
-        0x00, 0x30, 0x00,
-        0x00, 0x3e, 0x00,
-        0x00, 0x3b, 0x80,
-        0x00, 0x3b, 0x80,
-        0x00, 0x3b, 0x80,
-        0x00, 0x3b, 0x80,
-        0x00, 0x3b, 0x00,
-        0x01, 0xb9, 0xc0,
-        0x0f, 0x3f, 0x38,
-        0x1c, 0xb8, 0xf0,
-        0x03, 0xbf, 0xc0,
-        0x00, 0x1c, 0x00,
-    },
-    { /* PlayStation 2 symbol */
-        0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00,
-        0xff, 0x1e, 0xff,
-        0x01, 0x10, 0x01,
-        0x01, 0x10, 0x01,
-        0xff, 0x10, 0xff,
-        0x80, 0x10, 0x80,
-        0x80, 0x10, 0x80,
-        0x81, 0xf0, 0xff,
-        0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00,
-    },
-};
-/* USB 2.0 trident, rotated upright and downscaled with one byte per row.
- * Reference: https://commons.wikimedia.org/wiki/File:USB_icon.svg
- */
-static const uint8_t usb_icon[USB_ICON_WIDTH / 8 * STATUS_ICON_HEIGHT] = {
-    0x10, 0x38, 0x16, 0x16,
-    0xd4, 0xdc, 0x58, 0x70,
-    0x10, 0x10, 0x38, 0x38,
+/* 1bpp glyph bitmaps, packed row-major without row padding, left pixel in bit 7. */
+static const uint8_t icon_ps1[] = {
+    /* ......###....... */
+    /* ......#####..... */
+    /* ......###.##.... */
+    /* ......###.###... */
+    /* ......###.###... */
+    /* ......###.###... */
+    /* ......###.##.... */
+    /* ...##.###..###.. */
+    /* .###..###.##..## */
+    /* ##..#.###...###. */
+    /* ..###.###.###... */
+    /* .......##.#..... */
+    0x03, 0x80, 0x03, 0xe0, 0x03, 0xb0, 0x03, 0xb8, 0x03, 0xb8, 0x03, 0xb8,
+    0x03, 0xb0, 0x1b, 0x9c, 0x73, 0xb3, 0xcb, 0x8e, 0x3b, 0xb8, 0x01, 0xa0,
 };
 
-/* Four 10-bit rows per five bytes, packed from the top left. */
-static const uint8_t card_icon[CARD_ICON_WIDTH * STATUS_ICON_HEIGHT / 8] = {
-    0x7f, 0xa3, 0x19, 0xe6, 0x01,
-    0x9e, 0x60, 0x18, 0x06, 0x01,
-    0x80, 0x60, 0x18, 0x05, 0xfe,
+static const uint8_t icon_ps2[] = {
+    /* ########....#####.######## */
+    /* .......#....#............# */
+    /* .......#....#............# */
+    /* ########....#.....######## */
+    /* #...........#.....#....... */
+    /* #...........#.....#....... */
+    /* #.......#####.....######## */
+    0xff, 0x0f, 0xbf, 0xc0, 0x42, 0x00, 0x10, 0x10, 0x80, 0x07, 0xfc, 0x20,
+    0xff, 0x80, 0x08, 0x20, 0x20, 0x02, 0x08, 0x08, 0x0f, 0x83, 0xfc,
+};
+
+static const uint8_t icon_mca[] = {
+    /* ########............#...#..##..##. */
+    /* #########...........##.##.#...#..# */
+    /* #########...........#.#.#.#...#### */
+    /* #...#####.#.#.#.....#...#..##.#..# */
+    /* #.#.#####.######.##...#...#....#.. */
+    /* #...#####.######.###############.. */
+    /* #########.#.#.#................... */
+    /* #########......................... */
+    /* ########.......................... */
+    0xff, 0x00, 0x08, 0x99, 0xbf, 0xe0, 0x03, 0x68, 0x9f, 0xf8, 0x00, 0xaa,
+    0x3e, 0x3e, 0xa8, 0x22, 0x69, 0xaf, 0xbf, 0x62, 0x21, 0x23, 0xef, 0xdf,
+    0xff, 0xcf, 0xfa, 0xa0, 0x00, 0x03, 0xfe, 0x00, 0x00, 0x00, 0xff, 0x00,
+    0x00, 0x00, 0x00,
+};
+
+static const uint8_t icon_card_ok[] = {
+    /* ########## */
+    /* ####..#### */
+    /* ###....### */
+    /* ########## */
+    /* ########## */
+    /* #........# */
+    /* #.######.# */
+    /* #.######.# */
+    /* #.######.# */
+    /* #........# */
+    /* ########## */
+    /* .########. */
+    0xff, 0xfc, 0xfe, 0x1f, 0xff, 0xff, 0xe0, 0x1b, 0xf6, 0xfd, 0xbf, 0x60,
+    0x1f, 0xfd, 0xfe,
+};
+
+static const uint8_t icon_card_err[] = {
+    /* ########## */
+    /* ########## */
+    /* ####..#### */
+    /* ####..#### */
+    /* ####..#### */
+    /* ####..#### */
+    /* ####..#### */
+    /* ########## */
+    /* ####..#### */
+    /* ####..#### */
+    /* ########## */
+    /* .########. */
+    0xff, 0xff, 0xff, 0x3f, 0xcf, 0xf3, 0xfc, 0xff, 0x3f, 0xff, 0xf3, 0xfc,
+    0xff, 0xfd, 0xfe,
+};
+
+/* Indexed by code point - 0xe000; gap is the blank space after the icon. */
+static const struct {
+    const uint8_t *bitmap;
+    uint8_t width, height, gap;
+} status_icons[] = {
+    {icon_ps1, 16, 12, 1},
+    {icon_ps2, 26, 7, 1},
+    {icon_mca, 34, 9, 8},
+    {icon_card_ok, 10, 12, 3},
+    {icon_card_err, 10, 12, 3},
 };
 
 static const uint8_t *status_bitmap(const lv_font_t *font, uint32_t c) {
     (void)font;
-    if (c >= 0xe000 && c <= 0xe001)
-        return console_icons[c - 0xe000];
-    if (c == 0xe002)
-        return usb_icon;
-    return c == 0xe003 ? card_icon : NULL;
+    if (c < 0xe000 || c >= 0xe000 + sizeof(status_icons) / sizeof(status_icons[0]))
+        return NULL;
+    return status_icons[c - 0xe000].bitmap;
 }
 
 static bool status_metrics(const lv_font_t *font, lv_font_glyph_dsc_t *dsc, uint32_t c, uint32_t next) {
@@ -186,16 +228,15 @@ static bool status_metrics(const lv_font_t *font, lv_font_glyph_dsc_t *dsc, uint
     }
     if (!status_bitmap(font, c))
         return false;
-    uint8_t width = USB_ICON_WIDTH;
-    if (c <= 0xe001)
-        width = CONSOLE_ICON_WIDTH;
-    else if (c == 0xe003)
-        width = CARD_ICON_WIDTH;
+    const uint8_t width = status_icons[c - 0xe000].width;
+    const uint8_t height = status_icons[c - 0xe000].height;
+    /* Center vertically in the icon line, matching the unscii text rows. */
+    const int top = (STATUS_ICON_HEIGHT - height) / 2;
     *dsc = (lv_font_glyph_dsc_t){
-        .adv_w = width + 2,
+        .adv_w = width + status_icons[c - 0xe000].gap,
         .box_w = width,
-        .box_h = STATUS_ICON_HEIGHT,
-        .ofs_y = -2,
+        .box_h = height,
+        .ofs_y = (int8_t)(font->line_height - font->base_line - top - height),
         .bpp = 1,
     };
     return true;
@@ -207,6 +248,83 @@ static const lv_font_t status_font = {
     .line_height = STATUS_ICON_HEIGHT,
     .base_line = 2,
     .fallback = LV_FONT_DEFAULT,
+};
+
+/* 3x5 pixel font for the boot splash version string. Lowercase letters render as
+ * capitals; each glyph is 15 packed bits, top-left pixel in bit 7 of the first byte. */
+static const struct {
+    char c;
+    uint8_t bitmap[2];
+} tiny_glyphs[] = {
+    {'0', {0xf6, 0xde}}, /* ### #.# #.# #.# ### */
+    {'1', {0x59, 0x2e}}, /* .#. ##. .#. .#. ### */
+    {'2', {0xe7, 0xce}}, /* ### ..# ### #.. ### */
+    {'3', {0xe5, 0x9e}}, /* ### ..# .## ..# ### */
+    {'4', {0xb7, 0x92}}, /* #.# #.# ### ..# ..# */
+    {'5', {0xf3, 0x9e}}, /* ### #.. ### ..# ### */
+    {'6', {0xf3, 0xde}}, /* ### #.. ### #.# ### */
+    {'7', {0xe4, 0xa4}}, /* ### ..# ..# .#. .#. */
+    {'8', {0xf7, 0xde}}, /* ### #.# ### #.# ### */
+    {'9', {0xf7, 0x9e}}, /* ### #.# ### ..# ### */
+    {'A', {0x57, 0xda}}, /* .#. #.# ### #.# #.# */
+    {'B', {0xd7, 0x5c}}, /* ##. #.# ##. #.# ##. */
+    {'C', {0x72, 0x46}}, /* .## #.. #.. #.. .## */
+    {'D', {0xd6, 0xdc}}, /* ##. #.# #.# #.# ##. */
+    {'E', {0xf3, 0x4e}}, /* ### #.. ##. #.. ### */
+    {'F', {0xf3, 0x48}}, /* ### #.. ##. #.. #.. */
+    {'G', {0x72, 0xd6}}, /* .## #.. #.# #.# .## */
+    {'H', {0xb7, 0xda}}, /* #.# #.# ### #.# #.# */
+    {'I', {0xe9, 0x2e}}, /* ### .#. .#. .#. ### */
+    {'J', {0x24, 0xd4}}, /* ..# ..# ..# #.# .#. */
+    {'K', {0xb7, 0x5a}}, /* #.# #.# ##. #.# #.# */
+    {'L', {0x92, 0x4e}}, /* #.. #.. #.. #.. ### */
+    {'M', {0xbf, 0xda}}, /* #.# ### ### #.# #.# */
+    {'N', {0xd6, 0xda}}, /* ##. #.# #.# #.# #.# */
+    {'O', {0x56, 0xd4}}, /* .#. #.# #.# #.# .#. */
+    {'P', {0xd7, 0x48}}, /* ##. #.# ##. #.. #.. */
+    {'Q', {0x56, 0xe6}}, /* .#. #.# #.# ##. .## */
+    {'R', {0xd7, 0x5a}}, /* ##. #.# ##. #.# #.# */
+    {'S', {0x71, 0x1c}}, /* .## #.. .#. ..# ##. */
+    {'T', {0xe9, 0x24}}, /* ### .#. .#. .#. .#. */
+    {'U', {0xb6, 0xde}}, /* #.# #.# #.# #.# ### */
+    {'V', {0xb6, 0xd4}}, /* #.# #.# #.# #.# .#. */
+    {'W', {0xb7, 0xfa}}, /* #.# #.# ### ### #.# */
+    {'X', {0xb5, 0x5a}}, /* #.# #.# .#. #.# #.# */
+    {'Y', {0xb5, 0x24}}, /* #.# #.# .#. .#. .#. */
+    {'Z', {0xe5, 0x4e}}, /* ### ..# .#. #.. ### */
+    {'.', {0x00, 0x04}}, /* ... ... ... ... .#. */
+    {'-', {0x03, 0x80}}, /* ... ... ### ... ... */
+    {'_', {0x00, 0x0e}}, /* ... ... ... ... ### */
+    {'+', {0x0b, 0xa0}}, /* ... .#. ### .#. ... */
+    {'/', {0x25, 0x48}}, /* ..# ..# .#. #.. #.. */
+};
+
+static const uint8_t *tiny_bitmap(const lv_font_t *font, uint32_t c) {
+    (void)font;
+    if (c >= 'a' && c <= 'z')
+        c -= 'a' - 'A';
+    for (size_t i = 0; i < sizeof(tiny_glyphs) / sizeof(tiny_glyphs[0]); ++i)
+        if ((uint32_t)tiny_glyphs[i].c == c)
+            return tiny_glyphs[i].bitmap;
+    return NULL;
+}
+
+static bool tiny_metrics(const lv_font_t *font, lv_font_glyph_dsc_t *dsc, uint32_t c, uint32_t next) {
+    (void)next;
+    if (c == ' ') {
+        *dsc = (lv_font_glyph_dsc_t){.adv_w = 3};
+        return true;
+    }
+    if (!tiny_bitmap(font, c))
+        return false;
+    *dsc = (lv_font_glyph_dsc_t){.adv_w = 4, .box_w = 3, .box_h = 5, .bpp = 1};
+    return true;
+}
+
+static const lv_font_t tiny_font = {
+    .get_glyph_dsc = tiny_metrics,
+    .get_glyph_bitmap = tiny_bitmap,
+    .line_height = 5,
 };
 
 
@@ -412,22 +530,24 @@ static void update_main_status(void) {
             default: console = ICON_PS2; break;
         }
     }
-    if (mode == MODE_PS2 && !ps2_magicgate)
-        lv_label_set_text_fmt(main_status, "%s !CIV", console);
+    /* Right side: optional MCA badge followed by the console logo. */
+    if (settings_get_mca_enabled())
+        lv_label_set_text_fmt(main_status, ICON_MCA "%s", console);
     else
         lv_label_set_text_static(main_status, console);
 
-    bool mca = settings_get_mca_enabled();
-    const char *icon = mca ? ICON_MCA : ICON_CARD;
+    /* Left side: card state icon followed by the capacity or the error. */
     uint32_t size = mode == MODE_PS2 ? ps2_cardman_get_card_size() : 128u * 1024;
-    if (size >= PS2_CARD_SIZE_1G)
-        lv_label_set_text_fmt(main_capacity, "%s%uGB", icon, (unsigned)(size >> 30));
+    if (mode == MODE_PS2 && !ps2_magicgate)
+        lv_label_set_text_static(main_capacity, ICON_CARD_ERR "noCIV");
+    else if (size >= PS2_CARD_SIZE_1G)
+        lv_label_set_text_fmt(main_capacity, ICON_CARD_OK "%uGB", (unsigned)(size >> 30));
     else if (size >= PS2_CARD_SIZE_1M)
-        lv_label_set_text_fmt(main_capacity, "%s%uMB", icon, (unsigned)(size >> 20));
+        lv_label_set_text_fmt(main_capacity, ICON_CARD_OK "%uMB", (unsigned)(size >> 20));
     else if (size)
-        lv_label_set_text_fmt(main_capacity, "%s%uKB", icon, (unsigned)(size >> 10));
+        lv_label_set_text_fmt(main_capacity, ICON_CARD_OK "%uKB", (unsigned)(size >> 10));
     else
-        lv_label_set_text_static(main_capacity, mca ? ICON_MCA "--" : ICON_CARD "--");
+        lv_label_set_text_static(main_capacity, ICON_CARD_ERR "--");
 }
 
 void gui_menu_select_mode(uint8_t mode) {
@@ -437,20 +557,18 @@ void gui_menu_select_mode(uint8_t mode) {
         keystore_init();
         update_main_status();
     }
-    ui_state = UI_STATE_MAIN;
 }
 
 void gui_menu_select_variant(int variant) {
     ps2_cardman_set_variant(variant);
     update_main_status();
     gui_request_refresh();
-    ui_state = UI_STATE_MAIN;
 }
 
 const char *gui_menu_deploy_civ(void) {
     int result = keystore_deploy();
     refresh_gui = true;
-    return result == 0 ? "Success!\n" : keystore_error(result);
+    return result == 0 ? "Success!" : keystore_error(result);
 }
 
 void gui_menu_start_usb_storage(void) {
@@ -470,11 +588,11 @@ static void create_main_screen(void) {
     scr_main = ui_scr_create();
     lv_obj_add_event_cb(scr_main, evt_scr_main, LV_EVENT_ALL, NULL);
     const int status_y = (MAIN_HEADER_HEIGHT - STATUS_ICON_HEIGHT) / 2;
-    main_status = ui_label_create_at(scr_main, 2, status_y, "");
-    main_capacity = ui_label_create(scr_main, "");
+    main_capacity = ui_label_create_at(scr_main, 3, status_y, "");
+    main_status = ui_label_create(scr_main, "");
     lv_obj_set_style_text_font(main_status, &status_font, 0);
     lv_obj_set_style_text_font(main_capacity, &status_font, 0);
-    lv_obj_align(main_capacity, LV_ALIGN_TOP_RIGHT, -2, status_y);
+    lv_obj_align(main_status, LV_ALIGN_TOP_RIGHT, -2, status_y);
     update_main_status();
 
     /* Leave four blank rows above, between, and below the seven-pixel text. */
@@ -531,6 +649,18 @@ static void create_cardswitch_screen(void) {
     g_progress_text = ui_label_create_at(scr_card_switch, 4, 51, "");
 }
 
+/* Tiny text on a background box so it stays readable over any splash image. */
+static void splash_tag_create(lv_obj_t *parent, const char *text, lv_align_t align) {
+    lv_obj_t *label = ui_label_create(parent, text);
+    lv_obj_set_style_text_font(label, &tiny_font, 0);
+    lv_obj_set_style_text_color(label, COLOR_FG, 0);
+    lv_obj_set_style_bg_color(label, COLOR_BG, 0);
+    lv_obj_set_style_bg_opa(label, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_left(label, 1, 0);
+    lv_obj_set_style_pad_ver(label, 1, 0);
+    lv_obj_align(label, align, 0, -1);
+}
+
 static void create_splash(void) {
     // Create the splash screen object
     scr_splash = ui_scr_create();
@@ -552,6 +682,31 @@ static void create_splash(void) {
 
     lv_obj_add_event_cb(scr_splash, evt_scr_main, LV_EVENT_ALL, NULL);
 
+    /* Build info drawn over the boot splash only: the version in the bottom right
+     * (nightly builds add the commit) and a "D" in the bottom left for debug builds. */
+    splash_version = lv_obj_create(scr_splash);
+    lv_obj_remove_style_all(splash_version);
+    lv_obj_set_size(splash_version, LV_PCT(100), LV_PCT(100));
+    lv_obj_clear_flag(splash_version, LV_OBJ_FLAG_SCROLLABLE);
+
+    static char version[48];
+    if (strcmp(sd2psx_version, "nightly") == 0 || strcmp(sd2psx_version, "None") == 0)
+        snprintf(version, sizeof(version), "%s %s", sd2psx_version, sd2psx_commit);
+    else
+        snprintf(version, sizeof(version), "%s", sd2psx_version);
+    splash_tag_create(splash_version, version, LV_ALIGN_BOTTOM_RIGHT);
+#ifdef DEBUG_USB_UART
+    splash_tag_create(splash_version, "D", LV_ALIGN_BOTTOM_LEFT);
+#endif
+}
+
+/* The splash screen is reused for game images and USB storage; drop the build info once
+ * the boot splash is over. */
+static void remove_splash_version(void) {
+    if (splash_version) {
+        lv_obj_del(splash_version);
+        splash_version = NULL;
+    }
 }
 
 void gui_usb_storage(bool enabled) {
@@ -560,6 +715,7 @@ void gui_usb_storage(bool enabled) {
     usb_screen = enabled;
     input_flush();
     if (enabled) {
+        remove_splash_version();
         usb_nav_hidden = lv_obj_has_flag(g_navbar, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(g_navbar, LV_OBJ_FLAG_HIDDEN);
         splash_load_usb();
@@ -710,6 +866,8 @@ void gui_task(void) {
         gui_tick();
         return;
     }
+    if (ui_state != UI_STATE_SPLASH)
+        remove_splash_version();
     if (!wait_button_release)
         input_update_display(g_navbar);
     update_activity();

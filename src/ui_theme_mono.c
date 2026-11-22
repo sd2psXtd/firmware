@@ -58,6 +58,8 @@ lv_theme_t *ui_theme_mono_init(lv_disp_t *disp, bool dark_bg, const lv_font_t *f
     lv_style_set_min_height(&menu_row, 10);
     lv_style_set_pad_left(&menu_row, 2);
     lv_style_set_pad_right(&menu_row, 3);
+    /* Keep a title and its value apart even when they fill the row. */
+    lv_style_set_pad_column(&menu_row, 4);
 
     lv_style_set_bg_opa(&scrollbar, LV_OPA_COVER);
     lv_style_set_bg_color(&scrollbar, fg);
