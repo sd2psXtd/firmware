@@ -683,7 +683,8 @@ static void create_splash(void) {
     lv_obj_add_event_cb(scr_splash, evt_scr_main, LV_EVENT_ALL, NULL);
 
     /* Build info drawn over the boot splash only: the version in the bottom right
-     * (nightly builds add the commit) and a "D" in the bottom left for debug builds. */
+     * (nightly builds add the commit; left out on a custom splash image) and a "D"
+     * in the bottom left for debug builds. */
     splash_version = lv_obj_create(scr_splash);
     lv_obj_remove_style_all(splash_version);
     lv_obj_set_size(splash_version, LV_PCT(100), LV_PCT(100));
@@ -694,7 +695,8 @@ static void create_splash(void) {
         snprintf(version, sizeof(version), "%s %s", sd2psx_version, sd2psx_commit);
     else
         snprintf(version, sizeof(version), "%s", sd2psx_version);
-    splash_tag_create(splash_version, version, LV_ALIGN_BOTTOM_RIGHT);
+    if (!custom_boot_splash_available)
+        splash_tag_create(splash_version, version, LV_ALIGN_BOTTOM_RIGHT);
 #ifdef DEBUG_USB_UART
     splash_tag_create(splash_version, "D", LV_ALIGN_BOTTOM_LEFT);
 #endif
@@ -820,8 +822,9 @@ void gui_init(void) {
         lv_theme_t *th = ui_theme_mono_init(disp, 1, LV_FONT_DEFAULT);
         lv_disp_set_theme(disp, th);
 
-        create_ui();
+        /* Load the splash image first: the splash screen depends on whether it is custom. */
         splash_init();
+        create_ui();
 
         refresh_gui = false;
         installing_exploit = false;

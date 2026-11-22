@@ -102,8 +102,14 @@ void game_db_get_game_name(const char *id, char *name) { (void)id; strcpy(name, 
 #include "splash_data.inc" /* generated from src/splash.c by render.sh */
 uint8_t splash_img[sizeof(default_splash)];
 bool splash_game_image_available;
+bool custom_boot_splash_available; /* screenshots show the default splash */
 void splash_init(void) { memcpy(splash_img, default_splash, sizeof(splash_img)); }
 void splash_load_usb(void) { memcpy(splash_img, usb_splash, sizeof(splash_img)); }
+bool splash_reset_default(void) {
+    bool was_custom = custom_boot_splash_available;
+    custom_boot_splash_available = false;
+    return was_custom;
+}
 void splash_update_current(const char *f, const char *b, int c) { (void)f; (void)b; (void)c; }
 
 /* CIV and SD card */

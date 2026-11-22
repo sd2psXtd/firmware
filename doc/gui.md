@@ -8,7 +8,7 @@ The screenshots on this page are rendered from the firmware's GUI code (see [Upd
 
 <img src="images/gui/splash.png" width="256" alt="Boot splash with the firmware version in the bottom right corner">
 
-The splash screen is shown while the device starts. The firmware version is printed in the bottom right corner; nightly builds show `NIGHTLY` followed by the commit. Debug builds also show a `D` in the bottom left corner. The splash image itself can be replaced, see [Display customization](customization.md#general-splash-screen-13).
+The splash screen is shown while the device starts. With the default splash image, the firmware version is printed in the bottom right corner; nightly builds show `NIGHTLY` followed by the commit. A [custom splash image](customization.md#general-splash-screen-13) is shown without it. Debug builds also show a `D` in the bottom left corner.
 
 ## Main Screen
 
@@ -79,8 +79,13 @@ Entries show their current value on the right. Entries that open another page wi
 | Display | Contrast |
 | --- | --- |
 | <img src="images/gui/menu-display.png" width="256" alt="Display page"> | <img src="images/gui/menu-display-contrast.png" width="256" alt="Contrast page"> |
+| **Reset Splash** | |
+| <img src="images/gui/menu-display-reset-splash.png" width="256" alt="Reset Splash page"> | |
 
-**Auto off** and **Dim after** set the time without button presses after which the display turns off or dims. **Contrast** stays open after a choice so the levels can be compared. **Flip** rotates the display and buttons by 180°.
+- **Auto off** and **Dim after** set the time without button presses after which the display turns off or dims.
+- **Contrast** stays open after a choice so the levels can be compared.
+- **Flip** rotates the display and buttons by 180°.
+- **Reset Splash** removes a [custom splash image](customization.md#general-splash-screen-13) so the built-in one is shown again from the next start. Select **Reset** to confirm.
 
 ### Info
 

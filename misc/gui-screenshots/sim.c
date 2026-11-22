@@ -162,6 +162,15 @@ int main(int argc, char **argv) {
     key(INPUT_KEY_ENTER);
     shot("menu-display-contrast");
 
+    /* Reset Splash, with a custom splash installed. */
+    custom_boot_splash_available = true;
+    open_menu();
+    keys(INPUT_KEY_NEXT, 4);
+    key(INPUT_KEY_ENTER);
+    keys(INPUT_KEY_NEXT, 2); /* Display reopens on Contrast, the row last opened */
+    key(INPUT_KEY_ENTER);
+    shot("menu-display-reset-splash");
+
     open_menu();
     keys(INPUT_KEY_NEXT, 5);
     key(INPUT_KEY_ENTER);

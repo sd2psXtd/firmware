@@ -9,7 +9,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
 
 # Default boot splash and USB splash images straight from the firmware source.
-python3 -I - "$root/src/splash.c" "$work/splash_data.inc" <<'PY'
+python3 -I - "$root/src/gui/splash.c" "$work/splash_data.inc" <<'PY'
 import re, sys
 src = open(sys.argv[1]).read()
 def array(name):

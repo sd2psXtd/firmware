@@ -9,6 +9,7 @@
 #include "oled.h"
 #include "sd.h"
 #include "settings.h"
+#include "splash.h"
 #include "ui_menu.h"
 #include "version/version.h"
 
@@ -17,7 +18,7 @@
 static lv_obj_t *scr_menu, *menu, *main_page;
 static lv_obj_t *lbl_ps1_autoboot, *lbl_ps1_game_id, *lbl_ps1_controllercombo,
     *lbl_ps2_autoboot, *lbl_ps2_cardsize, *lbl_ps2_variant, *lbl_ps2_game_id,
-    *lbl_civ_status, *row_civ_back, *contrast_lbl, *lbl_mode, *lbl_scrn_flip, *lbl_usb_mode;
+    *contrast_lbl, *lbl_mode, *lbl_scrn_flip, *lbl_usb_mode;
 
 /* Display timers ("Auto off", "Dim after"): delays in seconds, 0 = off. */
 typedef struct {
@@ -354,18 +355,41 @@ static void evt_set_ps2_cardsize(lv_event_t *event) {
     ui_menu_go_back(menu);
 }
 
-static void evt_civ_open(lv_event_t *event) {
-    (void)event;
-    lv_label_set_text(lbl_civ_status, "Install civ.bin\nfrom SD card?");
+/* A page that asks before running a one-off action and then shows its result. */
+typedef struct {
+    const char *(*prompt)(void); /* question shown when the page opens */
+    const char *busy;            /* shown while the action runs */
+    const char *(*run)(void);    /* performs the action, returns the result text */
+    lv_obj_t *status, *back;
+} action_page_t;
+
+static void evt_action_open(lv_event_t *event) {
+    action_page_t *action = lv_event_get_user_data(event);
+    lv_label_set_text(action->status, action->prompt());
 }
 
-static void evt_do_civ_deploy(lv_event_t *event) {
-    (void)event;
-    lv_label_set_text(lbl_civ_status, "Deploying...");
+static void evt_action_run(lv_event_t *event) {
+    action_page_t *action = lv_event_get_user_data(event);
+    lv_label_set_text(action->status, action->busy);
     lv_refr_now(NULL);
-    lv_label_set_text(lbl_civ_status, gui_menu_deploy_civ());
-    lv_group_focus_obj(row_civ_back);
+    lv_label_set_text(action->status, action->run());
+    lv_group_focus_obj(action->back);
 }
+
+static const char *civ_prompt(void) {
+    return "Install civ.bin\nfrom SD card?";
+}
+
+static const char *splash_prompt(void) {
+    return custom_boot_splash_available ? "Restore default\nsplash image?" : "Default splash\nalready in use";
+}
+
+static const char *splash_reset(void) {
+    return splash_reset_default() ? "Default splash\nrestored" : "Already default";
+}
+
+static action_page_t civ_action = {civ_prompt, "Deploying...", gui_menu_deploy_civ};
+static action_page_t splash_action = {splash_prompt, "Resetting...", splash_reset};
 
 static void evt_switch_mode(lv_event_t *event) {
     uint8_t mode = (intptr_t)event->user_data;
@@ -545,6 +569,27 @@ static lv_obj_t *create_link_row(lv_obj_t *page, const char *title, lv_obj_t *ta
     return cont;
 }
 
+/* Adds a row to `page` that opens an action page with a prompt, `button` and Back. */
+static void create_action_row(lv_obj_t *page, const char *title, const char *button, action_page_t *action) {
+    lv_obj_t *action_page = ui_menu_subpage_create(menu, title);
+
+    lv_obj_t *cont = ui_menu_cont_create(action_page);
+    action->status = ui_label_create(cont, "");
+    lv_obj_set_width(action->status, LV_PCT(100));
+    lv_obj_set_style_text_align(action->status, LV_TEXT_ALIGN_CENTER, 0);
+
+    cont = ui_menu_cont_create_nav(action_page);
+    ui_label_create(cont, button);
+    lv_obj_add_event_cb(cont, evt_action_run, LV_EVENT_CLICKED, action);
+
+    action->back = ui_menu_cont_create_nav(action_page);
+    ui_label_create(action->back, "Back");
+    lv_obj_add_event_cb(action->back, evt_go_back, LV_EVENT_CLICKED, NULL);
+
+    cont = create_link_row(page, title, action_page);
+    lv_obj_add_event_cb(cont, evt_action_open, LV_EVENT_CLICKED, action);
+}
+
 void gui_menu_create(lv_obj_t *screen) {
     /* Menu screen accessible by pressing the menu button at main */
     scr_menu = screen;
@@ -576,6 +621,8 @@ void gui_menu_create(lv_obj_t *screen) {
 
         lbl_scrn_flip = create_value_row(display_page, "Flip", yes_no(settings_get_display_flipped()));
         lv_obj_add_event_cb(lv_obj_get_parent(lbl_scrn_flip), evt_screen_flip, LV_EVENT_CLICKED, NULL);
+
+        create_action_row(display_page, "Reset Splash", "Reset", &splash_action);
     }
 
     /* ps1 */
@@ -595,23 +642,6 @@ void gui_menu_create(lv_obj_t *screen) {
     /* ps2 */
     lv_obj_t *ps2_page = ui_menu_subpage_create(menu, "PS2 Settings");
     {
-        /* deploy submenu */
-        lv_obj_t *civ_page = ui_menu_subpage_create(menu, "Read CIV.bin");
-        {
-            cont = ui_menu_cont_create(civ_page);
-            lbl_civ_status = ui_label_create(cont, "");
-            lv_obj_set_width(lbl_civ_status, LV_PCT(100));
-            lv_obj_set_style_text_align(lbl_civ_status, LV_TEXT_ALIGN_CENTER, 0);
-
-            cont = ui_menu_cont_create_nav(civ_page);
-            ui_label_create(cont, "Deploy");
-            lv_obj_add_event_cb(cont, evt_do_civ_deploy, LV_EVENT_CLICKED, NULL);
-
-            row_civ_back = ui_menu_cont_create_nav(civ_page);
-            ui_label_create(row_civ_back, "Back");
-            lv_obj_add_event_cb(row_civ_back, evt_go_back, LV_EVENT_CLICKED, NULL);
-        }
-
         lbl_ps2_variant = create_value_row(ps2_page, "Variant", variant_summary());
         link_option_page(lv_obj_get_parent(lbl_ps2_variant), &variant_menu, "Variant", build_variant);
 
@@ -621,8 +651,7 @@ void gui_menu_create(lv_obj_t *screen) {
         lbl_ps2_game_id = create_value_row(ps2_page, "Game ID", yes_no(settings_get_ps2_game_id()));
         lv_obj_add_event_cb(lv_obj_get_parent(lbl_ps2_game_id), evt_ps2_gameid, LV_EVENT_CLICKED, NULL);
 
-        cont = create_link_row(ps2_page, "Read CIV.bin", civ_page);
-        lv_obj_add_event_cb(cont, evt_civ_open, LV_EVENT_CLICKED, NULL);
+        create_action_row(ps2_page, "Read CIV.bin", "Deploy", &civ_action);
 
         lbl_ps2_cardsize = create_value_row(ps2_page, "Size", NULL);
         link_option_page(lv_obj_get_parent(lbl_ps2_cardsize), &cardsize_menu, "Default Size", build_cardsize);
