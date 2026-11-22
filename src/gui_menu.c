@@ -596,7 +596,7 @@ void gui_menu_create(lv_obj_t *screen) {
     lv_obj_t *ps2_page = ui_menu_subpage_create(menu, "PS2 Settings");
     {
         /* deploy submenu */
-        lv_obj_t *civ_page = ui_menu_subpage_create(menu, "Deploy CIV.bin");
+        lv_obj_t *civ_page = ui_menu_subpage_create(menu, "Read CIV.bin");
         {
             cont = ui_menu_cont_create(civ_page);
             lbl_civ_status = ui_label_create(cont, "");
@@ -621,7 +621,7 @@ void gui_menu_create(lv_obj_t *screen) {
         lbl_ps2_game_id = create_value_row(ps2_page, "Game ID", yes_no(settings_get_ps2_game_id()));
         lv_obj_add_event_cb(lv_obj_get_parent(lbl_ps2_game_id), evt_ps2_gameid, LV_EVENT_CLICKED, NULL);
 
-        cont = create_link_row(ps2_page, "Deploy CIV.bin", civ_page);
+        cont = create_link_row(ps2_page, "Read CIV.bin", civ_page);
         lv_obj_add_event_cb(cont, evt_civ_open, LV_EVENT_CLICKED, NULL);
 
         lbl_ps2_cardsize = create_value_row(ps2_page, "Size", NULL);
