@@ -38,6 +38,10 @@ static void respond(uint8_t byte) {
     mca_bridge_respond(&mca_bridge, byte);
 }
 
+/* No /ACK line here: the adapter's host clocks the bytes, so there is no ACK
+   delay to shorten. */
+static void mmce_fast_ack(void) {}
+
 static bool idle(void) {
     return settings_get_mode(true) == MODE_PS1 &&
         settings_get_mca_enabled() && mca_protocol_idle();
@@ -56,4 +60,5 @@ ps1_memory_card_backend_t ps1_card_backend_mca = {
     .receive_first = receive_first,
     .respond = respond,
     .finish = finish,
+    .mmce_fast_ack = mmce_fast_ack,
 };

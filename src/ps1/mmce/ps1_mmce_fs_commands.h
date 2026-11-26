@@ -26,10 +26,24 @@ typedef enum {
     PS1_MMCE_FS_CMD_GET_TOC = 0x11,
     PS1_MMCE_FS_CMD_READ_SECTORS = 0x12,
     PS1_MMCE_FS_CMD_CLOSE_DISC = 0x13,
+    /* handle, offset:u32, block_count:u16, final_length:u16 (as READ_FILE).
+       Positionless read through the device's read-ahead ring: if the ring
+       already holds the offset, the READ_FILE block stream starts in this
+       transfer (first status BLOCK_READY); otherwise BUSY and the stream
+       follows on POLL. The handle's file position is unspecified afterwards
+       (any other command drops the ring). Older firmware answers the
+       reserved header byte with 0xFF (unknown command). */
+    PS1_MMCE_FS_CMD_READ_AT = 0x14,
 } ps1_mmce_fs_command_t;
 
 /* Core 1 entry point for memory-card command 0x28. */
 void ps1_mmce_fs_command(void);
+
+/* Value of the reserved header byte (after the subcommand) by which a client
+ * that already switched to a fast SIO rate asks for the short ACK delay for
+ * the rest of this selection. Any other value (0x00 so far) keeps the stock
+ * delay. */
+#define PS1_MMCE_FS_FAST_ACK_REQUEST 0xA5U
 
 /* Discards the staged session and requests an underlying Core 0 abort. This
    is for actual memory-card core exit/remount boundaries, not ordinary /CS

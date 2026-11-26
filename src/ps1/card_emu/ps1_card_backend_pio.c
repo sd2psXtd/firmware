@@ -29,6 +29,7 @@ static uint8_t ps1_pio_receive_cntrl(uint8_t *cmd);
 static uint8_t ps1_pio_receive_mc(uint8_t *cmd);
 static uint8_t ps1_pio_receive_first(uint8_t *cmd);
 static void ps1_pio_respond(uint8_t ch);
+static void ps1_pio_mmce_fast_ack(void);
 static void ps1_pio_finish(void);
 static void ps1_pio_irq_shutdown(void);
 static void ps1_pio_memory_card_startup(void);
@@ -52,6 +53,7 @@ ps1_memory_card_backend_t ps1_card_backend_pio = {
     .receive_first = ps1_pio_receive_first,
     .respond = ps1_pio_respond,
     .finish = ps1_pio_finish,
+    .mmce_fast_ack = ps1_pio_mmce_fast_ack,
 };
 
 
@@ -72,6 +74,8 @@ static void __time_critical_func(ps1_pio_reset)(void) {
     pio_sm_exec(pio0, cntrl_reader.sm, pio_encode_jmp(cntrl_reader.offset));
     pio_sm_exec(pio0, ack_generator.sm,pio_encode_set(pio_pindirs, 0));
     pio_sm_exec(pio0, ack_generator.sm, pio_encode_jmp(ack_generator.offset));
+    /* stock ACK delay for every selection (MMCE fast ACK lasts one selection) */
+    pio_sm_exec(pio0, ack_generator.sm, pio_encode_set(pio_y, PS1_ACK_DELAY_STOCK));
 
     pio_sm_clear_fifos(pio0, cmd_reader.sm);
     pio_sm_clear_fifos(pio0, cntrl_reader.sm);
@@ -173,6 +177,16 @@ static uint8_t __time_critical_func(ps1_pio_receive_first)(uint8_t *cmd) {
 }
 
 static void ps1_pio_finish(void) {}
+
+/* MMCE FS fast ACK (0.5 us delay) for the rest of this selection: only the
+ * ACK machine's Y changes, read by its next "mov x, y". Switched only while
+ * it waits for a request (not inside a pulse), otherwise the stock delay
+ * stays. ps1_pio_reset (every deselect) restores PS1_ACK_DELAY_STOCK. */
+static void __time_critical_func(ps1_pio_mmce_fast_ack)(void) {
+    if (pio_sm_get_pc(pio0, ack_generator.sm) != ack_generator.offset + 1u)
+        return;
+    pio_sm_exec(pio0, ack_generator.sm, pio_encode_set(pio_y, PS1_ACK_DELAY_FAST));
+}
 
 static void __time_critical_func(ps1_pio_respond)(uint8_t ch) {
     pio_sm_put_blocking(pio0, dat_writer.sm, ~ch & 0xFF);

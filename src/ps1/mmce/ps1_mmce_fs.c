@@ -7,9 +7,11 @@
 
 #include "pico.h"
 #include "pico/critical_section.h"
+#include "pico/time.h"
 #include "ps1_mmce_fs_seek.h"
 #include "ps1_mmce_fs_disc.h"
 #include "sd.h"
+#include "bigmem.h"
 
 #define PS1_MMCE_FS_PHYSICAL_PATH_MAX 256U
 #define PS1_MMCE_FS_SUPPORTED_FLAGS   0x3FU
@@ -52,9 +54,40 @@ static bool fs_read_origin_valid;
 critical_section_t ps1_mmce_fs_crit;
 
 static fs_handle_t fs_handles[PS1_MMCE_FS_MAX_HANDLES];
+static ps1_mmce_fs_ra_t fs_ra;
+
+#if WITH_PSRAM
+/* PS1 mode uses only bigmem.ps1; the rest of the union (PS2 dirty tracking)
+   is idle until a switch to PS2 mode, which first resets this module. */
+#define FS_RA_OFFSET 4096U
+#define FS_RA_SIZE   16384U
+_Static_assert(sizeof(((bigmem_t*)0)->ps1) <= FS_RA_OFFSET, "READ_AT ring overlaps bigmem.ps1");
+_Static_assert(sizeof(bigmem_t) >= FS_RA_OFFSET + FS_RA_SIZE, "bigmem too small for the READ_AT ring");
+#else
+#define FS_RA_SIZE (PS1_MMCE_FS_BUFFER_COUNT * PS1_MMCE_FS_BLOCK_SIZE)
+#endif
+_Static_assert((FS_RA_SIZE & (FS_RA_SIZE - 1U)) == 0U, "READ_AT ring size must be a power of two");
+#define FS_RA_CHUNK 512U   /* bytes per SD read: bounds ps1_mmce_fs_ra_quiesce */
 static bool fs_disc_stream_started;
 static bool fs_root_ready;
 static bool fs_initialized;
+
+static void fs_ra_drop(void) {
+    fs_ra.handle = 0U;
+    fs_ra.state = PS1_MMCE_FS_RA_IDLE;
+    __atomic_store_n(&fs_ra.kill, false, __ATOMIC_SEQ_CST);
+}
+
+static void fs_ra_setup(void) {
+#if WITH_PSRAM
+    fs_ra.buffer = (uint8_t*)&bigmem + FS_RA_OFFSET;
+#else
+    fs_ra.buffer = (uint8_t*)fs_op_data.buffer;
+#endif
+    fs_ra.mask = FS_RA_SIZE - 1U;
+    fs_ra.busy = false;
+    fs_ra_drop();
+}
 
 static fs_handle_t* fs_find_delivered_handle(uint8_t public_handle, fs_handle_type_t type) {
     fs_handle_t* handle = NULL;
@@ -746,6 +779,59 @@ static bool fs_fill_read_ring(void) {
     return complete;
 }
 
+/* READ_AT miss: the ring restarts empty at the requested offset. */
+static void fs_read_at_reposition(void) {
+    fs_handle_t* handle = fs_find_delivered_handle(fs_op_data.handle, FS_HANDLE_FILE);
+    ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
+    fs_ra_drop();
+    if (handle == NULL) {
+        result = PS1_MMCE_FS_RESULT_BAD_HANDLE;
+    } else if (!handle->readable) {
+        result = PS1_MMCE_FS_RESULT_ACCESS;
+    } else if (fs_op_data.offset < 0 || fs_op_data.offset > (int64_t)UINT32_MAX) {
+        result = PS1_MMCE_FS_RESULT_RANGE;
+    } else if (sd_seek64(handle->fd, fs_op_data.offset, SEEK_SET) != 0) {
+        result = PS1_MMCE_FS_RESULT_IO_ERROR;
+    } else {
+        fs_ra.start = (uint32_t)fs_op_data.offset;
+        fs_ra.end = (uint32_t)fs_op_data.offset;
+        fs_ra.state = PS1_MMCE_FS_RA_FILL;
+        __atomic_store_n(&fs_ra.handle, fs_op_data.handle, __ATOMIC_RELEASE);
+    }
+    fs_op_data.result = result;
+}
+
+/* Background read-ahead while no operation runs: one SD read of at most
+   FS_RA_CHUNK bytes into the free part of the ring per task slice. */
+static void fs_ra_task(void) {
+    __atomic_store_n(&fs_ra.busy, true, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&fs_ra.kill, __ATOMIC_SEQ_CST)) {
+        fs_ra_drop();
+    } else if (fs_ra.handle != 0U && fs_ra.state == PS1_MMCE_FS_RA_FILL) {
+        fs_handle_t* handle = fs_find_delivered_handle(fs_ra.handle, FS_HANDLE_FILE);
+        uint32_t end = fs_ra.end;
+        uint32_t free_bytes = FS_RA_SIZE - (end - __atomic_load_n(&fs_ra.start, __ATOMIC_ACQUIRE));
+        uint32_t position = end & fs_ra.mask;
+        uint32_t chunk = FS_RA_SIZE - position;   /* contiguous up to the wrap */
+        if (chunk > free_bytes) chunk = free_bytes;
+        if (chunk > FS_RA_CHUNK) chunk = FS_RA_CHUNK;
+        if (handle == NULL) {
+            fs_ra_drop();
+        } else if (chunk >= FS_RA_CHUNK || (chunk && chunk == FS_RA_SIZE - position)) {
+            int got = sd_read(handle->fd, fs_ra.buffer + position, chunk);
+            if (got < 0) {
+                fs_ra.state = PS1_MMCE_FS_RA_ERROR;
+            } else {
+                __atomic_store_n(&fs_ra.end, end + (uint32_t)got, __ATOMIC_RELEASE);
+                if ((uint32_t)got < chunk) {
+                    fs_ra.state = PS1_MMCE_FS_RA_EOF;
+                }
+            }
+        }
+    }
+    __atomic_store_n(&fs_ra.busy, false, __ATOMIC_SEQ_CST);
+}
+
 static bool fs_execute_operation(uint32_t operation) {
     bool complete = true;
     switch (operation) {
@@ -764,6 +850,7 @@ static bool fs_execute_operation(uint32_t operation) {
         case PS1_MMCE_FS_OP_OPEN_DISC: fs_open_disc(); break;
         case PS1_MMCE_FS_OP_CLOSE_DISC: fs_close_disc(); break;
         case PS1_MMCE_FS_OP_READ_SECTORS: complete = fs_fill_sector_ring(); break;
+        case PS1_MMCE_FS_OP_READ_AT: fs_read_at_reposition(); break;
         default: complete = false; break;
     }
     return complete;
@@ -772,9 +859,14 @@ static bool fs_execute_operation(uint32_t operation) {
 void ps1_mmce_fs_run(void) {
     bool aborted = __atomic_exchange_n(&fs_abort_request, false, __ATOMIC_ACQ_REL);
     if (aborted) {
+        fs_ra_drop();
         fs_process_abort();
-    } else if (fs_execute_operation(fs_operation)) {
-        fs_operation = PS1_MMCE_FS_OP_NONE;
+    } else if (fs_operation != PS1_MMCE_FS_OP_NONE) {
+        if (fs_execute_operation(fs_operation)) {
+            fs_operation = PS1_MMCE_FS_OP_NONE;
+        }
+    } else if (fs_ra.handle != 0U || __atomic_load_n(&fs_ra.kill, __ATOMIC_SEQ_CST)) {
+        fs_ra_task();
     }
 }
 
@@ -809,12 +901,14 @@ void ps1_mmce_fs_init(void) {
         ps1_mmce_fs_disc_init();
     }
     fs_disc_stream_started = false;
+    fs_ra_setup();
 
     fs_root_ready = sd_exists("/") != 0;
     fs_initialized = true;
 }
 
 void ps1_mmce_fs_reset(void) {
+    fs_ra_setup();
     fs_close_all_handles();
     memset((void*)&fs_op_data, 0, sizeof(fs_op_data));
     fs_reset_operation_state();
@@ -846,6 +940,26 @@ void ps1_mmce_fs_mark_handle_delivered(uint8_t public_handle) {
             __atomic_store_n(&handle->delivered, true, __ATOMIC_RELEASE);
         }
     }
+}
+
+ps1_mmce_fs_ra_t* ps1_mmce_fs_get_ra(void) {
+    return &fs_ra;
+}
+
+/* Drops the ring before an operation that uses the op_data buffers or a file
+   position. Core 0 checks kill after raising busy, before it writes ring
+   memory, so once kill is set and busy is seen low it writes no more; it
+   clears the ring itself on its next slice. Waits at most for one ring SD
+   read (FS_RA_CHUNK bytes). */
+bool __time_critical_func(ps1_mmce_fs_ra_quiesce)(void) {
+    __atomic_store_n(&fs_ra.kill, true, __ATOMIC_SEQ_CST);
+    uint64_t deadline = time_us_64() + 2000U;
+    while (__atomic_load_n(&fs_ra.busy, __ATOMIC_SEQ_CST)) {
+        if (time_us_64() > deadline) {
+            return false;
+        }
+    }
+    return true;
 }
 
 ps1_mmce_fs_op_data_t* ps1_mmce_fs_get_op_data(void) {

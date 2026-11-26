@@ -321,7 +321,11 @@ static void __time_critical_func(fs_cmd_get_capabilities)(void) {
 /* Request preparation is allowed only while both the session and worker are idle. */
 static ps1_mmce_fs_op_data_t* __time_critical_func(fs_prepare_operation)(void) {
     ps1_mmce_fs_op_data_t* op_data = NULL;
-    if (fs_session.stage == FS_STAGE_NONE && ps1_mmce_fs_is_ready()) {
+    if (fs_session.command == PS1_MMCE_FS_CMD_READ_AT) {
+        fs_session_clear();   /* positionless; nothing to rewind */
+    }
+    /* The READ_AT ring shares op_data buffers (non-PSRAM) and file positions. */
+    if (fs_session.stage == FS_STAGE_NONE && ps1_mmce_fs_is_ready() && ps1_mmce_fs_ra_quiesce()) {
         op_data = ps1_mmce_fs_get_op_data();
         memset(op_data, 0, sizeof(*op_data));
     }
@@ -426,13 +430,24 @@ static uint8_t __time_critical_func(fs_read_buffer_state)(ps1_mmce_fs_op_data_t*
 }
 
 /* Streaming reads enqueue bytes without the receive interleave of result frames. */
-static void __time_critical_func(fs_send_read_block)(ps1_mmce_fs_op_data_t* op_data, uint8_t tail, uint16_t block_length, bool* complete) {
-    *complete = false;
+/* READ_FILE / READ_AT block: status, sequence:u16, length:u16, then the bytes. */
+static void __time_critical_func(fs_send_block_header)(uint16_t block_length) {
     respondOrNextCmd(MMCE_FS_STREAM_BLOCK_READY);
     respondOrNextCmd((uint8_t)(fs_session.block_sequence >> 8U));
     respondOrNextCmd((uint8_t)fs_session.block_sequence);
     respondOrNextCmd((uint8_t)(block_length >> 8U));
     respondOrNextCmd((uint8_t)block_length);
+}
+
+/* Ends the block stream: the footer now, and again on POLL if it was cut. */
+static void __time_critical_func(fs_end_read_stream)(ps1_mmce_fs_result_t result) {
+    fs_session.read_result = result;
+    fs_session.stage = FS_STAGE_READ_FOOTER;
+    fs_send_read_footer();
+}
+
+static void __time_critical_func(fs_send_read_block)(ps1_mmce_fs_op_data_t* op_data, uint8_t tail, uint16_t block_length, bool* complete) {
+    fs_send_block_header(block_length);
     for (uint16_t index = 0U; index < block_length; ++index) {
         respondOrNextCmd(op_data->buffer[tail][index]);
     }
@@ -473,17 +488,13 @@ static void __time_critical_func(fs_poll_read_blocks)(void) {
             if (!ps1_mmce_fs_is_ready()) {
                 fs_respond_busy();
             } else {
-                fs_session.read_result = (ps1_mmce_fs_result_t)op_data->result;
-                fs_session.stage = FS_STAGE_READ_FOOTER;
-                fs_send_read_footer();
+                fs_end_read_stream((ps1_mmce_fs_result_t)op_data->result);
             }
             break;
         }
         uint16_t block_length = op_data->buffer_length[tail];
         if (state == PS1_MMCE_FS_BUFFER_INVALID && block_length == 0U) {
-            fs_session.read_result = (ps1_mmce_fs_result_t)op_data->result;
-            fs_session.stage = FS_STAGE_READ_FOOTER;
-            fs_send_read_footer();
+            fs_end_read_stream((ps1_mmce_fs_result_t)op_data->result);
             break;
         }
         bool complete = false;
@@ -550,6 +561,170 @@ static void __time_critical_func(fs_cmd_read)(fs_command_phase_t phase) {
             fs_send_read_footer();
         } else {
             fs_poll_read_blocks();
+        }
+    }
+}
+
+/* ---- READ_AT: block stream from the read-ahead ring (ps1_mmce_fs_ra_t) ---- */
+static uint32_t fs_ra_offset;          /* file offset of the session's next byte */
+static uint8_t fs_ra_session_handle;
+
+/* Bytes of the next block (at most want) the ring holds, and the ring state:
+   PS1_MMCE_FS_RA_IDLE if the ring no longer belongs to this session. */
+static uint16_t __time_critical_func(fs_ra_available)(ps1_mmce_fs_ra_t* ra, uint16_t want, uint8_t* state) {
+    uint8_t st = __atomic_load_n(&ra->state, __ATOMIC_ACQUIRE);   /* before end: EOF/ERROR imply a final end */
+    uint32_t end = __atomic_load_n(&ra->end, __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&ra->kill, __ATOMIC_SEQ_CST) || ra->handle != fs_ra_session_handle ||
+        st == PS1_MMCE_FS_RA_IDLE || end - fs_ra_offset > ra->mask + 1U) {
+        *state = PS1_MMCE_FS_RA_IDLE;
+        return 0U;
+    }
+    *state = st;
+    uint32_t have = end - fs_ra_offset;
+    return (uint16_t)(have < want ? have : want);
+}
+
+static void __time_critical_func(fs_send_ra_block)(ps1_mmce_fs_ra_t* ra, uint16_t block_length, bool* complete) {
+    uint32_t offset = fs_ra_offset;
+    const uint8_t* buffer = ra->buffer;
+    uint32_t mask = ra->mask;
+    fs_send_block_header(block_length);
+    for (uint16_t index = 0U; index < block_length; ++index) {
+        respondOrNextCmd(buffer[(offset + index) & mask]);
+    }
+    *complete = ps1_card_active;
+}
+
+/* Bytes of the session's next block. */
+static uint16_t __time_critical_func(fs_ra_want)(void) {
+    uint32_t remaining = fs_session.requested_bytes - fs_session.bytes_transferred;
+    return remaining > PS1_MMCE_FS_BLOCK_SIZE ? PS1_MMCE_FS_BLOCK_SIZE : (uint16_t)remaining;
+}
+
+/* Same stream rules as fs_poll_read_blocks: each block is committed before
+   its availability byte; a short block (end of file) is followed by the
+   footer on the next POLL. */
+static void __time_critical_func(fs_poll_read_at_blocks)(void) {
+    ps1_mmce_fs_ra_t* ra = ps1_mmce_fs_get_ra();
+    if (!ps1_mmce_fs_is_ready()) {
+        fs_respond_busy();
+        return;
+    }
+    while (true) {
+        uint16_t want = fs_ra_want();
+        uint8_t state = PS1_MMCE_FS_RA_IDLE;
+        uint16_t have = fs_ra_available(ra, want, &state);
+        if (state == PS1_MMCE_FS_RA_IDLE) {
+            int repositioned = ps1_mmce_fs_get_op_data()->result;
+            fs_end_read_stream(repositioned != PS1_MMCE_FS_RESULT_OK ? (ps1_mmce_fs_result_t)repositioned : PS1_MMCE_FS_RESULT_INTERNAL);
+            return;
+        }
+        if (have < want && state == PS1_MMCE_FS_RA_FILL) {
+            fs_respond_busy();
+            return;
+        }
+        ps1_mmce_fs_result_t ended = state == PS1_MMCE_FS_RA_EOF ? PS1_MMCE_FS_RESULT_EOF : PS1_MMCE_FS_RESULT_IO_ERROR;
+        if (have == 0U) {
+            fs_end_read_stream(ended);
+            return;
+        }
+        bool complete = false;
+        fs_send_ra_block(ra, have, &complete);
+        if (!complete) {
+            return;
+        }
+        fs_ra_offset += have;
+        fs_session.bytes_transferred += have;
+        fs_session.block_sequence++;
+        __atomic_store_n(&ra->start, fs_ra_offset, __ATOMIC_RELEASE);   /* commit: frees ring space */
+        bool short_block = have < want;
+        uint8_t available = 0U;
+        if (!short_block && fs_session.bytes_transferred < fs_session.requested_bytes) {
+            uint16_t next = fs_ra_want();
+            uint64_t deadline = time_us_64() + MMCE_FS_READ_LOOKAHEAD_US;
+            do {
+                uint8_t next_state = PS1_MMCE_FS_RA_IDLE;
+                if (fs_ra_available(ra, next, &next_state) == next) {
+                    available = 1U;
+                } else if (next_state != PS1_MMCE_FS_RA_FILL) {
+                    break;
+                }
+            } while (!available && ps1_card_active && time_us_64() < deadline);
+        }
+        respondOrNextCmd(available);
+        if (!ps1_card_active) {
+            return;
+        }
+        if (short_block) {
+            fs_session.read_result = ended;
+            fs_session.stage = FS_STAGE_READ_FOOTER;
+            respondOrNextCmd(0xFF);
+            return;
+        }
+        if (fs_session.bytes_transferred == fs_session.requested_bytes) {
+            fs_session_clear();
+            respondOrNextCmd(0xFF);
+            return;
+        }
+        if (!available) {
+            respondOrNextCmd(0xFF);
+            return;
+        }
+    }
+}
+
+static void __time_critical_func(fs_cmd_read_at)(fs_command_phase_t phase) {
+    if (phase == FS_PHASE_PARAMETERS) {
+        uint8_t handle = 0U;
+        uint32_t offset = 0U;
+        uint16_t block_count = 0U;
+        uint16_t final_length = 0U;
+        respondOrNextCmd(0x00);
+        receiveOrNextCmd(&handle);
+        bool complete = fs_receive_u32(&offset) && fs_receive_u16(&block_count) && fs_receive_u16(&final_length);
+        if (!complete || !ps1_card_active) {
+            return;
+        }
+        uint32_t length = block_count == 0U ? 0U : (uint32_t)(block_count - 1U) * PS1_MMCE_FS_BLOCK_SIZE + final_length;
+        if (!fs_read_length_valid(block_count, final_length) || length == 0U || length > UINT32_MAX - offset) {
+            fs_send_stream_footer(PS1_MMCE_FS_RESULT_RANGE, 0U);
+            return;
+        }
+        if (fs_session.command == PS1_MMCE_FS_CMD_READ_AT) {
+            fs_session_clear();   /* a new READ_AT replaces an unfinished one */
+        }
+        if (fs_session.stage != FS_STAGE_NONE || !ps1_mmce_fs_is_ready()) {
+            fs_send_stream_footer(PS1_MMCE_FS_RESULT_INTERNAL, 0U);
+            return;
+        }
+        fs_session.command = PS1_MMCE_FS_CMD_READ_AT;
+        fs_session.stage = FS_STAGE_READ_BLOCK;
+        fs_session.requested_bytes = length;
+        fs_ra_offset = offset;
+        fs_ra_session_handle = handle;
+        ps1_mmce_fs_ra_t* ra = ps1_mmce_fs_get_ra();
+        uint8_t state = __atomic_load_n(&ra->state, __ATOMIC_ACQUIRE);
+        uint32_t end = __atomic_load_n(&ra->end, __ATOMIC_ACQUIRE);
+        if (handle != 0U && ra->handle == handle && !__atomic_load_n(&ra->kill, __ATOMIC_SEQ_CST) &&
+            state != PS1_MMCE_FS_RA_IDLE && state != PS1_MMCE_FS_RA_ERROR &&
+            ra->start <= offset && offset <= end) {
+            __atomic_store_n(&ra->start, offset, __ATOMIC_RELEASE);   /* hit: drop what lies before */
+            fs_poll_read_at_blocks();
+        } else {
+            /* miss: Core 0 restarts the ring at offset; no memset, the ring
+               may share the op_data buffers and is refilled anyway */
+            ps1_mmce_fs_op_data_t* op_data = ps1_mmce_fs_get_op_data();
+            op_data->handle = handle;
+            op_data->offset = (int64_t)offset;
+            op_data->result = PS1_MMCE_FS_RESULT_INTERNAL;
+            ps1_mmce_fs_signal_operation(PS1_MMCE_FS_OP_READ_AT);
+            fs_respond_busy();
+        }
+    } else if (phase == FS_PHASE_POLL) {
+        if (fs_session.stage == FS_STAGE_READ_FOOTER) {
+            fs_send_read_footer();
+        } else {
+            fs_poll_read_at_blocks();
         }
     }
 }
@@ -918,6 +1093,7 @@ static inline __attribute__((always_inline)) void __time_critical_func(fs_dispat
         case PS1_MMCE_FS_CMD_CLOSE_DISC: fs_cmd_close(command, phase); break;
         case PS1_MMCE_FS_CMD_READ_SECTORS: fs_cmd_read_sectors(phase); break;
         case PS1_MMCE_FS_CMD_GET_TOC: fs_cmd_get_toc(); break;
+        case PS1_MMCE_FS_CMD_READ_AT: fs_cmd_read_at(phase); break;
         default:
             fs_session_clear();
             fs_send_result_frame(PS1_MMCE_FS_RESULT_INTERNAL);
@@ -957,7 +1133,7 @@ void __time_critical_func(ps1_mmce_fs_command)(void) {
         }
     } else {
         fs_abort_issued = false;
-        if (subcommand > PS1_MMCE_FS_CMD_CLOSE_DISC ||
+        if (subcommand > PS1_MMCE_FS_CMD_READ_AT ||
             (subcommand > PS1_MMCE_FS_CMD_POLL && subcommand < PS1_MMCE_FS_CMD_OPEN_DISC)) {
             /* Invalid command */
             ps1_mmce_fs_commands_abort();
@@ -965,6 +1141,9 @@ void __time_critical_func(ps1_mmce_fs_command)(void) {
         } else {
             respondOrNextCmd(0x00);
             receiveOrNextCmd(&_);
+            if (_ == PS1_MMCE_FS_FAST_ACK_REQUEST) {
+                ps1_card_backend_get()->mmce_fast_ack();
+            }
             if (subcommand == PS1_MMCE_FS_CMD_POLL) {
                 /* Polling command from previous call */
                 fs_cmd_poll();

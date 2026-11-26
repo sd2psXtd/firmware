@@ -57,7 +57,33 @@ typedef enum {
     PS1_MMCE_FS_OP_OPEN_DISC = 0xE,
     PS1_MMCE_FS_OP_CLOSE_DISC = 0xF,
     PS1_MMCE_FS_OP_READ_SECTORS = 0x10,
+    /* READ_AT miss: reposition the read-ahead ring (see ps1_mmce_fs_ra_t). */
+    PS1_MMCE_FS_OP_READ_AT = 0x11,
 } ps1_mmce_fs_operation_t;
+
+/* READ_AT read-ahead ring. One file range [start, end) of one public handle,
+ * stored at file offset & mask. Single producer (Core 0, ps1_mmce_fs_run
+ * while no operation runs) and single consumer (Core 1): Core 0 only writes
+ * bytes at and after end and publishes end afterwards; Core 1 only reads
+ * bytes in [start, end) and moves start forward. The ring uses memory that is
+ * idle in PS1 mode, no allocation of its own:
+ * - PSRAM builds: the PS2-only part of bigmem (16 KiB);
+ * - other builds: the op_data transfer buffers (4 KiB), shared with every
+ *   other operation; ps1_mmce_fs_ra_quiesce() drops the ring before one. */
+#define PS1_MMCE_FS_RA_IDLE   0U   /* no ring (handle 0) */
+#define PS1_MMCE_FS_RA_FILL   1U   /* filling / full */
+#define PS1_MMCE_FS_RA_EOF    2U   /* end of file reached at end */
+#define PS1_MMCE_FS_RA_ERROR  3U   /* read error at end */
+typedef struct {
+    uint8_t* buffer;
+    uint32_t mask;              /* size - 1, size a power of two */
+    volatile uint32_t start;    /* Core 1 */
+    volatile uint32_t end;      /* Core 0 */
+    volatile uint8_t handle;    /* public handle; Core 0 */
+    volatile uint8_t state;     /* PS1_MMCE_FS_RA_*; Core 0 */
+    volatile bool busy;         /* Core 0 is writing ring memory */
+    volatile bool kill;         /* Core 1 asks Core 0 to drop the ring */
+} ps1_mmce_fs_ra_t;
 
 /* Shared parameter/result/data block. Core 1 writes the request fields while
    Core 0 is idle, then signals the operation; Core 0 executes the blocking SD
@@ -124,5 +150,9 @@ void ps1_mmce_fs_abort(void);
 void ps1_mmce_fs_finish_read(void);
 void ps1_mmce_fs_mark_handle_delivered(uint8_t handle);
 ps1_mmce_fs_op_data_t* ps1_mmce_fs_get_op_data(void);
+/* Core 1: the READ_AT ring, and dropping it before an operation that uses
+   the op_data buffers or the file position (false: Core 0 still busy). */
+ps1_mmce_fs_ra_t* ps1_mmce_fs_get_ra(void);
+bool ps1_mmce_fs_ra_quiesce(void);
 /* Core 1: true if the public handle is a delivered disc handle. */
 bool ps1_mmce_fs_is_disc_handle(uint8_t handle);

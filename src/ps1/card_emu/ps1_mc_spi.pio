@@ -45,18 +45,30 @@ sendbit:
 .wrap
 
 .program ack_generator
+; One request (irq 4, raised by dat_writer at the last rising SCK edge of a
+; byte once the next response is queued) = one /ACK pulse. At PS1_ACK_CLKDIV
+; (0.1 us per cycle) /ACK falls (Y + 3) cycles after the request is seen and
+; stays low for 24 cycles = 2.4 us (psx-spx: >= 2 us).
+; Y = PS1_ACK_DELAY_STOCK (29): 3.2 us, after the kernel's 2-3 us ignore
+;     window (psx-spx); set by every deselect (ps1_pio_reset).
+; Y = PS1_ACK_DELAY_FAST (2): 0.5 us, MMCE FS clients that opted in for the
+;     rest of the selection (ps1_pio_mmce_fast_ack).
     set pindirs, 0          ; Release ACK
-
 .wrap_target
-    wait 1 irq 4 [7]        ; Consume request; 3.2 us to assertion
-    set pindirs, 1 [5]      ; ACK low for 2.4 us
+    wait 1 irq 4            ; Consume request (cycle 0)
+    mov x, y                ; cycle 1
+delay:
+    jmp x-- delay           ; Y + 1 cycles
+    set pindirs, 1 [23]     ; cycle Y + 3: ACK low for 2.4 us
     set pindirs, 0          ; Release ACK
 .wrap
-
 
 % c-sdk {
 
 #define PS1_CLKDIV 96
+#define PS1_ACK_CLKDIV 24          /* ack_generator: 0.1 us per cycle at 240 MHz */
+#define PS1_ACK_DELAY_STOCK 29u    /* (29 + 3) x 0.1 us = 3.2 us */
+#define PS1_ACK_DELAY_FAST 2u      /* (2 + 3) x 0.1 us = 0.5 us */
 
 static inline void cmd_reader_program_init(PIO pio, uint sm, uint offset) {
     pio_sm_config c = cmd_reader_program_get_default_config(offset);
@@ -127,9 +139,10 @@ static inline void ack_generator_program_init(PIO pio, uint sm, uint offset) {
     pio_sm_set_consecutive_pindirs(pio, sm, PIN_PSX_ACK, 1, false);
     pio_gpio_init(pio, PIN_PSX_ACK);
 
-    sm_config_set_clkdiv_int_frac(&c, PS1_CLKDIV, 0x00);
+    sm_config_set_clkdiv_int_frac(&c, PS1_ACK_CLKDIV, 0x00);
 
     pio_sm_init(pio, sm, offset, &c);
+    pio_sm_exec(pio, sm, pio_encode_set(pio_y, PS1_ACK_DELAY_STOCK));
 }
 
 %}

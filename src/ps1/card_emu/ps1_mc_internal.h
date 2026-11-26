@@ -32,6 +32,12 @@ typedef struct {
     void (*finish)(void);
 
     void (*startup)(void);
+
+    /* MMCE FS fast ACK request (PS1_MMCE_FS_FAST_ACK_REQUEST): shorter ACK
+     * delay for the rest of the current selection only; the next deselect
+     * restores the stock delay. A backend without its own /ACK timing
+     * ignores it. */
+    void (*mmce_fast_ack)(void);
 } ps1_memory_card_backend_t;
 
 enum { PS1_RECEIVE_RESET, PS1_RECEIVE_EXIT, PS1_RECEIVE_OK };
