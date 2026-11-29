@@ -1,6 +1,7 @@
 #include "settings.h"
 #include "mca_bridge.h"
 #include "ps2_mca_page.h"
+#include "ps2_cardman.h"
 #include "mca_protocol.h"
 #include "ps2/ps2_card_backend_mca.h"
 #include "ps2/card_emu/ps2_mc_commands.h"

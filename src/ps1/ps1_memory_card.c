@@ -1,6 +1,7 @@
 #include "hardware/timer.h"
 #include "pico.h"
 #include "pico/multicore.h"
+#include "ps1_cardman.h"
 #include "ps1_mc_data_interface.h"
 #include "ps1_mc_internal.h"
 #include "ps1_mmce.h"
