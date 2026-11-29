@@ -18,7 +18,7 @@
 static lv_obj_t *scr_menu, *menu, *main_page;
 static lv_obj_t *lbl_ps1_autoboot, *lbl_ps1_game_id, *lbl_ps1_controllercombo,
     *lbl_ps2_autoboot, *lbl_ps2_cardsize, *lbl_ps2_variant, *lbl_ps2_game_id,
-    *contrast_lbl, *lbl_mode, *lbl_scrn_flip, *lbl_usb_mode;
+    *contrast_lbl, *lbl_mode, *lbl_scrn_flip, *lbl_usb_mode, *lbl_tap_action;
 
 /* Display timers ("Auto off", "Dim after"): delays in seconds, 0 = off. */
 typedef struct {
@@ -153,6 +153,10 @@ static void create_info_row(lv_obj_t *page, const char *title, const char *value
 
 static const char *yes_no(bool value) {
     return value ? "Yes" : "No";
+}
+
+static const char *tap_action_summary(void) {
+    return settings_get_tap_switches_card() ? "Card" : "Chan";
 }
 
 /* Make the cursor start on this row when its page is opened. */
@@ -309,6 +313,13 @@ static void evt_screen_flip(lv_event_t *event) {
     oled_flip(!current);
     input_flip();
     lv_label_set_text(lbl_scrn_flip, yes_no(!current));
+    lv_event_stop_bubbling(event);
+}
+
+static void evt_tap_action(lv_event_t *event) {
+    bool current = settings_get_tap_switches_card();
+    settings_set_tap_switches_card(!current);
+    lv_label_set_text(lbl_tap_action, tap_action_summary());
     lv_event_stop_bubbling(event);
 }
 
@@ -690,6 +701,9 @@ void gui_menu_create(lv_obj_t *screen) {
 
         lbl_usb_mode = create_value_row(main_page, "USB Mode", usb_mode_summary());
         link_option_page(lv_obj_get_parent(lbl_usb_mode), &usb_mode_menu, "USB Mode", build_usb_mode);
+
+        lbl_tap_action = create_value_row(main_page, "Tap action", tap_action_summary());
+        lv_obj_add_event_cb(lv_obj_get_parent(lbl_tap_action), evt_tap_action, LV_EVENT_CLICKED, NULL);
 
         create_link_row(main_page, "PS1 Settings", ps1_page);
         create_link_row(main_page, "PS2 Settings", ps2_page);

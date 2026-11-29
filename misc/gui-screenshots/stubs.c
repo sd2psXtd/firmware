@@ -43,6 +43,8 @@ void settings_set_mode(int mode) { if (mode == MODE_PS1 || mode == MODE_PS2) sim
 bool settings_get_mca_enabled(void) { return sim.mca; }
 int settings_get_usb_mode(bool current) { (void)current; return sim.mca ? USB_MODE_MCA : USB_MODE_UART; }
 void settings_set_usb_mode(int mode) { if (mode != USB_MODE_MASS) sim.mca = mode == USB_MODE_MCA; }
+bool settings_get_tap_switches_card(void) { return sim.tap_switches_card; }
+void settings_set_tap_switches_card(bool enabled) { sim.tap_switches_card = enabled; }
 int settings_get_ps2_variant(void) { return sim.variant; }
 uint8_t settings_get_ps2_cardsize(void) { return sim.cardsize_mb; }
 void settings_set_ps2_cardsize(uint8_t size) { sim.cardsize_mb = size; }

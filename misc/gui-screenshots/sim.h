@@ -13,7 +13,7 @@ typedef struct {
     const char *folder;    /* card folder, e.g. "Card1" or a game ID */
     const char *title;     /* channel / game name shown on the main screen */
     uint8_t cardsize_mb, contrast, display_timeout, dim_timeout;
-    bool flipped, ps1_autoboot, ps1_game_id, ps1_combos, ps2_autoboot, ps2_game_id;
+    bool tap_switches_card, flipped, ps1_autoboot, ps1_game_id, ps1_combos, ps2_autoboot, ps2_game_id;
     int civ_result;        /* keystore_deploy() return value */
 } sim_state_t;
 

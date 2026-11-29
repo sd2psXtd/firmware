@@ -48,6 +48,7 @@ static lv_obj_t *g_navbar, *g_progress_bar, *g_progress_text, *g_progress_pct, *
 
 static lv_obj_t *scr_card_switch, *scr_main, *scr_splash, *scr_menu;
 static lv_obj_t *main_status, *main_capacity;
+static lv_obj_t *main_left_hint, *main_right_hint;
 static lv_style_t style_inv, main_scroll_style;
 static lv_anim_t main_scroll_animation;
 static lv_obj_t *scr_main_idx_lbl, *scr_main_channel_lbl, *src_main_title_lbl;
@@ -467,7 +468,11 @@ static void reload_card_cb(int progress, bool done) {
 }
 
 static void evt_scr_main(lv_event_t *event) {
-    if (event->code == LV_EVENT_KEY) {
+    if (event->code == LV_EVENT_SCREEN_LOADED && event->current_target == scr_main) {
+        bool tap_card = settings_get_tap_switches_card();
+        lv_label_set_text_static(main_left_hint, tap_card ? "<Card" : "< Ch");
+        lv_label_set_text_static(main_right_hint, tap_card ? "Card>" : "Ch >");
+    } else if (event->code == LV_EVENT_KEY) {
         uint32_t key = lv_indev_get_key(lv_indev_get_act());
         log(LOG_INFO, "main screen got key %d\n", (int)key);
         if (key == INPUT_KEY_MENU) {
@@ -481,6 +486,14 @@ static void evt_scr_main(lv_event_t *event) {
             if (ui_state == UI_STATE_GAME_IMG) {
                 ui_state = UI_STATE_MAIN;
             } else {
+                if (event->current_target == scr_main && settings_get_tap_switches_card()) {
+                    switch (key) {
+                        case INPUT_KEY_PREV: key = INPUT_KEY_BACK; break;
+                        case INPUT_KEY_NEXT: key = INPUT_KEY_ENTER; break;
+                        case INPUT_KEY_BACK: key = INPUT_KEY_PREV; break;
+                        case INPUT_KEY_ENTER: key = INPUT_KEY_NEXT; break;
+                    }
+                }
                 if (settings_get_mode(true) == MODE_PS1) {
                     switch (key) {
                         case INPUT_KEY_PREV: ps1_mmce_prev_ch(true); break;
@@ -618,9 +631,10 @@ static void create_main_screen(void) {
     lv_obj_set_width(src_main_title_lbl, DISPLAY_WIDTH - 4);
     lv_obj_add_style(src_main_title_lbl, &main_scroll_style, 0);
 
-    ui_label_create_at(scr_main, 2, 54, "< Ch");
+    main_left_hint = ui_label_create_at(scr_main, 2, 54, "< Ch");
     ui_label_create_at(scr_main, 48, 54, "Menu");
-    ui_label_create_at(scr_main, 94, 54, "Ch >");
+    main_right_hint = ui_label_create(scr_main, "Ch >");
+    lv_obj_align(main_right_hint, LV_ALIGN_TOP_RIGHT, -2, 54);
 
     g_write_indicator = lv_obj_create(scr_main);
     lv_obj_remove_style_all(g_write_indicator);

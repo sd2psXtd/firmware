@@ -23,7 +23,7 @@ The top line shows the state of the emulated card:
 - **Left:** a memory card icon followed by the card size. If no valid CIV is installed in PS2 mode, an exclamation mark card and `noCIV` are shown instead (see [Read CIV.bin](#ps2-settings)).
 - **Right:** the console mode (PS1 or PS2 logo). Prototype, Arcade and Conquest variants show `PRO`, `COH` or `SC2` instead of the PS2 logo. The `MCA` badge appears when the USB mode is **PS3**.
 
-Below it, **Card** shows the card number, folder name or game ID, and **Chan** shows the channel. The next line shows the channel name or the game title, scrolling if it is too long. The bottom line shows what the buttons do: a short press on the left or right button selects the previous or next channel, holding it selects the previous or next card, and pressing both buttons together opens the menu.
+Below it, **Card** shows the card number, folder name or game ID, and **Chan** shows the channel. The next line shows the channel name or the game title, scrolling if it is too long. The bottom line shows what a short press does. By default, a short press on the left or right button selects the previous or next channel, and holding it selects the previous or next card. Pressing both buttons together opens the menu.
 
 ## Loading a Card
 
@@ -54,6 +54,10 @@ Entries show their current value on the right. Entries that open another page wi
 | <img src="images/gui/menu-boot-mode.png" width="256" alt="Boot Mode page"> | <img src="images/gui/menu-usb-mode.png" width="256" alt="USB Mode page"> |
 
 **Boot Mode** selects PS1 or PS2 mode. **USB Mode** selects how the device appears on USB: **Normal**, **PS3** or **Mass**, see [USB interfaces](usb.md).
+
+### Tap action
+
+Hold the right button on **Tap action** to switch between **Chan** (tap to change channel, hold to change card) and **Card** (tap to change card, hold to change channel). The selection applies to the main screen in both console modes and is saved on the device.
 
 ### PS1 Settings
 

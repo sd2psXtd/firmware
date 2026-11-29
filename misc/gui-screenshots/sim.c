@@ -120,7 +120,7 @@ int main(int argc, char **argv) {
     /* Menus: reached with the real key handling. */
     open_menu();
     shot("menu-main");
-    keys(INPUT_KEY_NEXT, 5);
+    keys(INPUT_KEY_NEXT, 6);
     shot("menu-main-scrolled");
 
     open_menu();
@@ -133,12 +133,12 @@ int main(int argc, char **argv) {
     shot("menu-usb-mode");
 
     open_menu();
-    keys(INPUT_KEY_NEXT, 2);
+    keys(INPUT_KEY_NEXT, 3);
     key(INPUT_KEY_ENTER);
     shot("menu-ps1-settings");
 
     open_menu();
-    keys(INPUT_KEY_NEXT, 3);
+    keys(INPUT_KEY_NEXT, 4);
     key(INPUT_KEY_ENTER);
     shot("menu-ps2-settings");
     key(INPUT_KEY_ENTER);
@@ -155,7 +155,7 @@ int main(int argc, char **argv) {
     shot("menu-ps2-size");
 
     open_menu();
-    keys(INPUT_KEY_NEXT, 4);
+    keys(INPUT_KEY_NEXT, 5);
     key(INPUT_KEY_ENTER);
     shot("menu-display");
     keys(INPUT_KEY_NEXT, 2);
@@ -165,14 +165,14 @@ int main(int argc, char **argv) {
     /* Reset Splash, with a custom splash installed. */
     custom_boot_splash_available = true;
     open_menu();
-    keys(INPUT_KEY_NEXT, 4);
+    keys(INPUT_KEY_NEXT, 5);
     key(INPUT_KEY_ENTER);
     keys(INPUT_KEY_NEXT, 2); /* Display reopens on Contrast, the row last opened */
     key(INPUT_KEY_ENTER);
     shot("menu-display-reset-splash");
 
     open_menu();
-    keys(INPUT_KEY_NEXT, 5);
+    keys(INPUT_KEY_NEXT, 6);
     key(INPUT_KEY_ENTER);
     shot("menu-info");
 

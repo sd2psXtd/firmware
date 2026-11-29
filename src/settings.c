@@ -61,6 +61,8 @@ typedef struct {
 #define SETTINGS_SYS_FLAGS_MCA_ENABLED      (0b0000100)
 #define SETTINGS_SYS_FLAGS_DIM_SHIFT        3
 #define SETTINGS_SYS_FLAGS_DIM_MASK         (3u << SETTINGS_SYS_FLAGS_DIM_SHIFT)
+#define SETTINGS_SYS_FLAGS_TAP_SWITCHES_CARD (1u << 5)
+#define SETTINGS_SYS_FLAGS_FLASH_ONLY       (SETTINGS_SYS_FLAGS_DIM_MASK | SETTINGS_SYS_FLAGS_TAP_SWITCHES_CARD)
 
 /* Zero in existing settings selects the 20-second default. */
 static const uint8_t display_dim_delays[] = {20, 0, 10, 60};
@@ -201,7 +203,7 @@ static void settings_serialize(void) {
         serialized_settings.ps2_maxcardidx == settings.ps2_maxcardidx &&
         serialized_settings.ps2_cardsize == settings.ps2_cardsize &&
         serialized_settings.ps2_flags == settings.ps2_flags &&
-        ((serialized_settings.sys_flags ^ settings.sys_flags) & ~SETTINGS_SYS_FLAGS_DIM_MASK) == 0 &&
+        ((serialized_settings.sys_flags ^ settings.sys_flags) & ~SETTINGS_SYS_FLAGS_FLASH_ONLY) == 0 &&
         serialized_settings.ps2_variant == settings.ps2_variant &&
         serialized_settings.ps1_flags == settings.ps1_flags) {
         return;
@@ -497,6 +499,17 @@ bool settings_get_mca_enabled(void) {
 void settings_set_mca_enabled(bool enabled) {
     if (enabled != settings_get_mca_enabled()) {
         settings.sys_flags ^= SETTINGS_SYS_FLAGS_MCA_ENABLED;
+        SETTINGS_UPDATE_FIELD(sys_flags);
+    }
+}
+
+bool settings_get_tap_switches_card(void) {
+    return (settings.sys_flags & SETTINGS_SYS_FLAGS_TAP_SWITCHES_CARD) != 0;
+}
+
+void settings_set_tap_switches_card(bool enabled) {
+    if (enabled != settings_get_tap_switches_card()) {
+        settings.sys_flags ^= SETTINGS_SYS_FLAGS_TAP_SWITCHES_CARD;
         SETTINGS_UPDATE_FIELD(sys_flags);
     }
 }
