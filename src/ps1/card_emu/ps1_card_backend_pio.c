@@ -6,6 +6,7 @@
 #include "hardware/pio.h"
 #include "hardware/gpio.h"
 #include "hardware/irq.h"
+#include "hardware/sync.h"
 #include "hardware/structs/iobank0.h"
 #include "pico/multicore.h"
 
@@ -188,8 +189,22 @@ static void __time_critical_func(ps1_pio_mmce_fast_ack)(void) {
     pio_sm_exec(pio0, ack_generator.sm, pio_encode_set(pio_y, PS1_ACK_DELAY_FAST));
 }
 
+/* Queue a response byte only while this selection lasts. A response waiting
+ * for FIFO space when the console ends the selection (it may stop reading a
+ * stream early) would otherwise be queued after the deselect reset: the next
+ * selection on this port, typically a controller poll, would clock it out and
+ * dat_writer would then hold DAT in the byte's last bit (low) for the rest of
+ * that frame, so the controller's reply reads 0x00. The SEL interrupt runs on
+ * this core: the check and the push are atomic with respect to it. */
 static void __time_critical_func(ps1_pio_respond)(uint8_t ch) {
-    pio_sm_put_blocking(pio0, dat_writer.sm, ~ch & 0xFF);
+    while (pio_sm_is_tx_fifo_full(pio0, dat_writer.sm)) {
+        if (!ps1_card_active)
+            return;
+    }
+    uint32_t irq = save_and_disable_interrupts();
+    if (ps1_card_active)
+        pio_sm_put(pio0, dat_writer.sm, ~ch & 0xFF);
+    restore_interrupts(irq);
 }
 
 
