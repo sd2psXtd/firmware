@@ -4,7 +4,9 @@
 
 ## USB Modes
 
-The **USB Mode** submenu offers **Serial** (normal operation with CDC), **PS3 MCA** (Sony adaptor emulation), and **Mass** (microSD mass storage). Serial and PS3 MCA persist through the `MCA` setting. Mass is temporary: ejecting restores the selected normal profile, and reboots never retain Mass.
+The **USB Mode** submenu offers **Normal** (normal operation with CDC serial), **PS3** (Sony PS3 Memory Card Adaptor emulation), and **Mass** (microSD mass storage). Normal and PS3 persist through the `MCA` setting. Mass is temporary: ejecting restores the selected normal profile, and reboots never retain Mass.
+
+<img src="images/gui/menu-usb-mode.png" width="256" alt="USB Mode menu with Normal, PS3 and Mass">
 
 ## USB Mass Storage
 
@@ -13,11 +15,13 @@ The **USB Mode** submenu offers **Serial** (normal operation with CDC), **PS3 MC
 
 Select **USB Mode → Mass** in the device menu or enter `set mode mass` in the serial terminal to access the entire microSD card from a computer. Card emulation stops while the USB icon is displayed, and buttons are ignored. Eject the drive on the computer to return to normal operation; suspension, inactivity, and unplugging are not eject events.
 
+<img src="images/gui/usb-storage.png" width="256" alt="USB storage screen">
+
 CDC remains available in Mass mode, with `help` and `version` commands. Commands that access files or change device state are rejected while storage owns the card. USB re-enumerates on entry and exit, so reopen the serial terminal when changing sessions. On exit the firmware remounts the card and restarts the previous console mode and USB profile.
 
 ## General: USB-CDC Command Interface
 
-Select **USB Mode → Serial** to use the USB-CDC serial interface, which accepts simple text commands. This can be used to change cards, channels, modes, PS2 variants, or to reboot the device without using the on-device controls.
+Select **USB Mode → Normal** to use the USB-CDC serial interface, which accepts simple text commands. This can be used to change cards, channels, modes, PS2 variants, or to reboot the device without using the on-device controls.
 
 Commands are lowercase and submitted with Enter:
 
@@ -43,4 +47,4 @@ set variant <retail|proto|conquest|arcade>
 
 **PS3 MCA** mode presents the currently selected PS1 or PS2 card over USB as a Sony PS3 Memory Card Adaptor, allowing compatible software to access the emulated card. Select the card and channel using the device controls, and select PS1 or PS2 mode as appropriate.
 
-Select **USB Mode → PS3 MCA** for adaptor emulation or **USB Mode → Serial** for normal operation. These correspond to `MCA=ON` and `MCA=OFF` in the `[General]` section of the settings file. The serial command interface is unavailable while PS3 MCA mode is enabled.
+Select **USB Mode → PS3** for adaptor emulation or **USB Mode → Normal** for normal operation. These correspond to `MCA=ON` and `MCA=OFF` in the `[General]` section of the settings file. The serial command interface is unavailable while PS3 MCA mode is enabled.

@@ -6,6 +6,7 @@
 #include <string.h>
 #include "hardware/flash.h"
 #include "hardware/regs/addressmap.h"
+#include "hardware/sync.h"
 #include "pico/multicore.h"
 #include "pico/platform.h"
 #include "sd.h"
@@ -150,33 +151,69 @@ static const uint8_t usb_splash_img[sizeof(splash_img)] = {
 bool splash_game_image_available = false;
 bool custom_boot_splash_available = false;
 
-static void __not_in_flash_func(splash_deploy)(uint8_t* buff, size_t size) {
+/* The image plus its 0x00 marker byte, padded to whole flash pages: the boot ROM programs
+ * 256-byte pages and reads past the end of a shorter buffer. */
+#define SPLASH_PROGRAM_SIZE \
+    ((sizeof(splash_img) + 1 + FLASH_PAGE_SIZE - 1) / FLASH_PAGE_SIZE * FLASH_PAGE_SIZE)
+
+static void __not_in_flash_func(splash_deploy)(const uint8_t *buf) {
     if (multicore_lockout_victim_is_initialized(1))
         multicore_lockout_start_blocking();
-    flash_range_erase(FLASH_OFF_SPLASH, 4096);
-    flash_range_program(FLASH_OFF_SPLASH, buff, size);
+    uint32_t ints = save_and_disable_interrupts();
+    flash_range_erase(FLASH_OFF_SPLASH, SPLASH_SIZE);
+    flash_range_program(FLASH_OFF_SPLASH, buf, SPLASH_PROGRAM_SIZE);
+    restore_interrupts(ints);
     if (multicore_lockout_victim_is_initialized(1))
         multicore_lockout_end_blocking();
 }
 
+/* A splash image in flash is followed by a 0x00 marker byte; erased flash reads 0xFF. */
+static bool splash_stored(uint32_t offset) {
+    return ((const uint8_t *)XIP_BASE + offset)[sizeof(splash_img)] == 0x00;
+}
+
+static void __not_in_flash_func(splash_erase)(bool primary, bool legacy) {
+    if (multicore_lockout_victim_is_initialized(1))
+        multicore_lockout_start_blocking();
+    uint32_t ints = save_and_disable_interrupts();
+    if (primary)
+        flash_range_erase(FLASH_OFF_SPLASH, SPLASH_SIZE);
+    if (legacy)
+        flash_range_erase(FLASH_OFF_SPLASH_LEGACY, SPLASH_SIZE);
+    restore_interrupts(ints);
+    if (multicore_lockout_victim_is_initialized(1))
+        multicore_lockout_end_blocking();
+}
+
+bool splash_reset_default(void) {
+    /* Older firmware stored the splash at 8 MB; clear it too or it would be loaded on the next boot. */
+    bool primary = splash_stored(FLASH_OFF_SPLASH);
+    bool legacy = flash_capacity > FLASH_OFF_SPLASH_LEGACY && splash_stored(FLASH_OFF_SPLASH_LEGACY);
+    if (!primary && !legacy)
+        return false;
+    splash_erase(primary, legacy);
+    custom_boot_splash_available = false;
+    DPRINTF("Splash image reset to default.\n");
+    return true;
+}
+
 void splash_init(void) {
     if (sd_exists("splash.bin")){
+        uint8_t buf[SPLASH_PROGRAM_SIZE] = {0}; /* also sets the marker byte */
         int fd = sd_open("splash.bin", O_RDONLY);
-        uint8_t buff[sizeof(splash_img) + 1] = {0};
-        sd_read(fd, (void *)buff, sizeof(splash_img));
+        sd_read(fd, (void *)buf, sizeof(splash_img));
         sd_close(fd);
-        splash_deploy(buff, sizeof(buff));
-        memcpy(splash_img, buff, sizeof(splash_img));
+        splash_deploy(buf);
+        memcpy(splash_img, buf, sizeof(splash_img));
         sd_remove("splash.bin");
         DPRINTF("Splash image loaded from SD card.\n");
         custom_boot_splash_available = true;
-    } else if (((uint8_t*)FLASH_OFF_SPLASH + XIP_BASE)[sizeof(splash_img)] == 0x00) {
+    } else if (splash_stored(FLASH_OFF_SPLASH)) {
         // If the splash image is not set, copy the default image
         memcpy(splash_img, (void *)FLASH_OFF_SPLASH + XIP_BASE, sizeof(splash_img));
         custom_boot_splash_available = true;
 
-    } else if (flash_capacity > FLASH_OFF_SPLASH_LEGACY
-            && ((uint8_t*)FLASH_OFF_SPLASH_LEGACY + XIP_BASE)[sizeof(splash_img)] == 0x00) {
+    } else if (flash_capacity > FLASH_OFF_SPLASH_LEGACY && splash_stored(FLASH_OFF_SPLASH_LEGACY)) {
         // If the splash image is not set, copy the default image from 8MB offset
         memcpy(splash_img, (void *)FLASH_OFF_SPLASH_LEGACY + XIP_BASE, sizeof(splash_img));
         custom_boot_splash_available = true;

@@ -67,11 +67,11 @@ char *keystore_error(int rc) {
     case 0:
         return "No error";
     case KEYSTORE_DEPLOY_NOFILE:
-        return "civ.bin not\nfound\n";
+        return "civ.bin not\nfound";
     case KEYSTORE_DEPLOY_OPEN:
-        return "Cannot open\nciv.bin\n";
+        return "Cannot open\nciv.bin";
     case KEYSTORE_DEPLOY_READ:
-        return "Cannot read\nciv.bin\n";
+        return "Cannot read\nciv.bin";
     default:
         return "Unknown error";
     }

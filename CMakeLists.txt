@@ -39,6 +39,7 @@ if (SD2PSX_WITH_PSRAM)
     add_subdirectory(src/psram)
 endif()
 add_subdirectory(ext/)
+add_subdirectory(src/gui)
 
 # SD2PSX Main Lib
 
@@ -80,6 +81,7 @@ target_link_libraries(${TARGET_NAME}
         gamedb
         sd2psx_version
         sd2psx_common
+        sd2psx_gui
         ps1_card
         ps2_card
         sd_fat
@@ -95,7 +97,6 @@ set_target_properties(${TARGET_NAME} PROPERTIES PICO_TARGET_LINKER_SCRIPT ${CMAK
 add_library(sd2psx_common STATIC
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/util.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/debug.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/input.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/des.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/keystore.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/settings.c
@@ -108,6 +109,8 @@ target_include_directories(sd2psx_common
                     ${CMAKE_CURRENT_SOURCE_DIR}/src
                 PRIVATE )
 target_link_libraries(sd2psx_common PRIVATE sd2psx_version)
+# Display, menus and buttons live in src/gui; common code calls into them.
+target_link_libraries(sd2psx_common PUBLIC sd2psx_gui)
 
 target_link_libraries(sd2psx_common
                     PRIVATE
@@ -134,19 +137,6 @@ endif()
 
 if (SD2PSX_WITH_GUI)
     target_compile_definitions(sd2psx_common PUBLIC "WITH_GUI=1")
-    target_sources(sd2psx_common PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/gui.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/gui_menu.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/oled.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/splash.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/ui_menu.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/ui_theme_mono.c)
-    target_link_libraries(sd2psx_common
-                PUBLIC
-                    lvgl::lvgl
-                PRIVATE
-                    ssd1306
-                    sd2psx_version)
 endif()
 
 if (SD2PSX_WITH_LED)
