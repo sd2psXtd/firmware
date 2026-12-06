@@ -369,6 +369,23 @@ static void __time_critical_func(fs_cmd_open)(ps1_mmce_fs_command_t command, fs_
         } else {
             bool directory = command == PS1_MMCE_FS_CMD_OPEN_DIR;
             bool disc = command == PS1_MMCE_FS_CMD_OPEN_DISC;
+            if (command == PS1_MMCE_FS_CMD_OPEN_DISC_BLOB) {
+                /* disc handle, tag[4], access; no path */
+                respondOrNextCmd(0x00);
+                receiveOrNextCmd(&op_data->handle);
+                for (unsigned index = 0U; index < 4U; ++index) {
+                    uint8_t byte = 0U;
+                    respondOrNextCmd(0x00);
+                    receiveOrNextCmd(&byte);
+                    op_data->path[0][index] = (char)byte;
+                }
+                respondOrNextCmd(0x00);
+                receiveOrNextCmd(&op_data->flags);
+                if (ps1_card_active) {
+                    fs_start_operation(command, FS_STAGE_RESULT, PS1_MMCE_FS_OP_OPEN_BLOB);
+                }
+                return;
+            }
             if (!directory && !disc) {
                 respondOrNextCmd(0x00);
                 receiveOrNextCmd(&op_data->flags);
@@ -793,6 +810,74 @@ static void __time_critical_func(fs_cmd_get_toc)(void) {
     respondOrNextCmd(0xFF);
 }
 
+/* GET_SUBQ: one override entry of the mounted disc, answered in this
+   selection like GET_TOC: result, LBA:u32, Q[10], flags, count:u16 (BE). */
+static void __time_critical_func(fs_cmd_get_subq)(void) {
+    uint8_t handle = 0xFFU, hi = 0U, lo = 0U, flags = 0U, _;
+    uint8_t q[10] = {0};
+    uint32_t lba = 0U;
+    uint16_t count = 0U;
+    respondOrNextCmd(0x00);
+    receiveOrNextCmd(&handle);
+    respondOrNextCmd(0x00);
+    receiveOrNextCmd(&hi);
+    respondOrNextCmd(0x00);
+    receiveOrNextCmd(&lo);
+    ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_INTERNAL;
+    if (fs_session.stage == FS_STAGE_NONE && ps1_mmce_fs_is_ready()) {
+        result = ps1_mmce_fs_is_disc_handle(handle)
+                     ? ps1_mmce_fs_disc_subq((uint16_t)(hi << 8 | lo), &lba, q, &flags, &count)
+                     : PS1_MMCE_FS_RESULT_BAD_HANDLE;
+    }
+    if (result != PS1_MMCE_FS_RESULT_OK) {
+        lba = 0U;
+        flags = 0U;
+        memset(q, 0, sizeof(q));
+    }
+    uint8_t frame[18] = {(uint8_t)result, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba};
+    memcpy(frame + 5, q, 10U);
+    frame[15] = flags;
+    frame[16] = (uint8_t)(count >> 8);
+    frame[17] = (uint8_t)count;
+    for (unsigned i = 0U; i < sizeof(frame); ++i) {
+        respondOrNextCmd(frame[i]);
+        receiveOrNextCmd(&_);
+    }
+    respondOrNextCmd(0xFF);
+}
+
+/* GET_SUBQ_AT: the override for one LBA as the 8 CdlGetlocP bytes (track,
+   index, relative M S F, absolute M S F; zero unless OK), so the console
+   receives it straight into the command's result. Unlike GET_SUBQ it does not
+   need an idle session: the resident asks during its GetlocP answer, maybe
+   between a staged read's BUSY and POLL, and the lookup touches only the table
+   filled at mount. */
+static void __time_critical_func(fs_cmd_get_subq_at)(void) {
+    uint8_t handle = 0xFFU, b[4] = {0}, flags = 0U, _;
+    uint8_t q[10] = {0};
+    uint16_t count = 0U;
+    respondOrNextCmd(0x00);
+    receiveOrNextCmd(&handle);
+    for (unsigned i = 0U; i < 4U; ++i) {
+        respondOrNextCmd(0x00);
+        receiveOrNextCmd(&b[i]);
+    }
+    uint32_t lba = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
+    ps1_mmce_fs_result_t result = ps1_mmce_fs_is_disc_handle(handle)
+                                      ? ps1_mmce_fs_disc_subq_at(lba, q, &flags, &count)
+                                      : PS1_MMCE_FS_RESULT_BAD_HANDLE;
+    uint8_t frame[9] = {(uint8_t)result};
+    if (result == PS1_MMCE_FS_RESULT_OK) {
+        memcpy(frame + 1, q + 1, 5U);   /* track, index, relative M S F */
+        memcpy(frame + 6, q + 7, 3U);   /* absolute M S F */
+    }
+    for (unsigned i = 0U; i < sizeof(frame); ++i) {
+        respondOrNextCmd(frame[i]);
+        receiveOrNextCmd(&_);
+    }
+    respondOrNextCmd(0xFF);
+}
+
 /* Consume completion once before any next-header macro can interrupt the poll. */
 static ps1_mmce_fs_result_t __time_critical_func(fs_consume_write_completion)(ps1_mmce_fs_op_data_t* op_data) {
     uint32_t written_bytes = op_data->bytes_written;
@@ -1093,6 +1178,9 @@ static inline __attribute__((always_inline)) void __time_critical_func(fs_dispat
         case PS1_MMCE_FS_CMD_CLOSE_DISC: fs_cmd_close(command, phase); break;
         case PS1_MMCE_FS_CMD_READ_SECTORS: fs_cmd_read_sectors(phase); break;
         case PS1_MMCE_FS_CMD_GET_TOC: fs_cmd_get_toc(); break;
+        case PS1_MMCE_FS_CMD_GET_SUBQ: fs_cmd_get_subq(); break;
+        case PS1_MMCE_FS_CMD_OPEN_DISC_BLOB: fs_cmd_open(command, phase); break;
+        case PS1_MMCE_FS_CMD_GET_SUBQ_AT: fs_cmd_get_subq_at(); break;
         case PS1_MMCE_FS_CMD_READ_AT: fs_cmd_read_at(phase); break;
         default:
             fs_session_clear();
@@ -1133,7 +1221,7 @@ void __time_critical_func(ps1_mmce_fs_command)(void) {
         }
     } else {
         fs_abort_issued = false;
-        if (subcommand > PS1_MMCE_FS_CMD_READ_AT ||
+        if (subcommand > PS1_MMCE_FS_CMD_GET_SUBQ_AT ||
             (subcommand > PS1_MMCE_FS_CMD_POLL && subcommand < PS1_MMCE_FS_CMD_OPEN_DISC)) {
             /* Invalid command */
             ps1_mmce_fs_commands_abort();

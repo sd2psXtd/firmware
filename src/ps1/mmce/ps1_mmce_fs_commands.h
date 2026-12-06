@@ -34,6 +34,12 @@ typedef enum {
        (any other command drops the ring). Older firmware answers the
        reserved header byte with 0xFF (unknown command). */
     PS1_MMCE_FS_CMD_READ_AT = 0x14,
+    /* Subchannel Q overrides of the mounted disc (ps1-mmce/doc/ps1-mmce-disc.md). */
+    PS1_MMCE_FS_CMD_GET_SUBQ = 0x15,
+    /* disc handle, tag[4], access: a view on a blob of the mounted image
+       (ps1-mmce/doc/ps1-mmce-image.md), answered with a handle frame. */
+    PS1_MMCE_FS_CMD_OPEN_DISC_BLOB = 0x16,
+    PS1_MMCE_FS_CMD_GET_SUBQ_AT = 0x17,
 } ps1_mmce_fs_command_t;
 
 /* Core 1 entry point for memory-card command 0x28. */

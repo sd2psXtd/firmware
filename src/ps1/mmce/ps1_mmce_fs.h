@@ -13,6 +13,10 @@
 #define PS1_MMCE_FS_MAX_TRANSFER      4096U /* WRITE_FILE maximum */
 #define PS1_MMCE_FS_MAX_PATH          240U
 #define PS1_MMCE_FS_MAX_HANDLES       4U
+/* Blob views of the mounted image (OPEN_DISC_BLOB): public ids 0x11..0x14,
+   outside the file handle range, not counted in max_handles. */
+#define PS1_MMCE_FS_MAX_VIEWS         4U
+#define PS1_MMCE_FS_FIRST_VIEW        0x11U
 /* Full FAT/exFAT UTF-8 name scratch space, before enforcing MAX_PATH. */
 #define PS1_MMCE_FS_NATIVE_NAME_MAX 768U
 
@@ -59,6 +63,8 @@ typedef enum {
     PS1_MMCE_FS_OP_READ_SECTORS = 0x10,
     /* READ_AT miss: reposition the read-ahead ring (see ps1_mmce_fs_ra_t). */
     PS1_MMCE_FS_OP_READ_AT = 0x11,
+    /* Blob view of the mounted image (ps1-mmce/doc/ps1-mmce-image.md). */
+    PS1_MMCE_FS_OP_OPEN_BLOB = 0x12,
 } ps1_mmce_fs_operation_t;
 
 /* READ_AT read-ahead ring. One file range [start, end) of one public handle,

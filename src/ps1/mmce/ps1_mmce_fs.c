@@ -26,7 +26,7 @@ typedef enum {
     FS_HANDLE_NONE,
     FS_HANDLE_FILE,
     FS_HANDLE_DIRECTORY,
-    FS_HANDLE_DISC, /* mounted CUE image; fd unused (-1) */
+    FS_HANDLE_DISC, /* mounted disc image; fd unused (-1) */
 } fs_handle_type_t;
 
 typedef struct {
@@ -37,6 +37,13 @@ typedef struct {
     bool directory_eof;
     fs_handle_type_t type;
     int fd;
+    /* Blob view (OPEN_DISC_BLOB): a FILE handle on [base, base + size) of the
+       mounted image, with a descriptor of its own but no public handle slot. */
+    bool view;
+    bool modified;
+    uint8_t access; /* 0 read, 1 replace, 2 update */
+    char tag[4];
+    uint64_t base, size;
     char path[PS1_MMCE_FS_PHYSICAL_PATH_MAX];
 } fs_handle_t;
 
@@ -54,6 +61,7 @@ static bool fs_read_origin_valid;
 critical_section_t ps1_mmce_fs_crit;
 
 static fs_handle_t fs_handles[PS1_MMCE_FS_MAX_HANDLES];
+static fs_handle_t fs_views[PS1_MMCE_FS_MAX_VIEWS];
 static ps1_mmce_fs_ra_t fs_ra;
 
 #if WITH_PSRAM
@@ -89,10 +97,17 @@ static void fs_ra_setup(void) {
     fs_ra_drop();
 }
 
+static fs_handle_t* fs_slot_of(uint8_t public_handle) {
+    if (public_handle >= PS1_MMCE_FS_FIRST_VIEW && public_handle < PS1_MMCE_FS_FIRST_VIEW + PS1_MMCE_FS_MAX_VIEWS) {
+        return &fs_views[public_handle - PS1_MMCE_FS_FIRST_VIEW];
+    }
+    return public_handle != 0U && public_handle <= PS1_MMCE_FS_MAX_HANDLES ? &fs_handles[public_handle - 1U] : NULL;
+}
+
 static fs_handle_t* fs_find_delivered_handle(uint8_t public_handle, fs_handle_type_t type) {
     fs_handle_t* handle = NULL;
-    if (public_handle != 0U && public_handle <= PS1_MMCE_FS_MAX_HANDLES) {
-        fs_handle_t* candidate = &fs_handles[public_handle - 1U];
+    if (fs_slot_of(public_handle) != NULL) {
+        fs_handle_t* candidate = fs_slot_of(public_handle);
         if (candidate->used && candidate->delivered && candidate->type == type) {
             handle = candidate;
         }
@@ -115,9 +130,37 @@ static void fs_invalidate_handle(fs_handle_t* handle) {
     handle->fd = -1;
 }
 
+/* CLOSE_FILE on a view: replace commits the blob, a modified update view
+   refreshes its CRC. discard: CLOSE_DISC / reset, nothing is committed. */
+static ps1_mmce_fs_result_t fs_close_view(fs_handle_t* view, bool discard) {
+    ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
+    if (!discard && (view->access == 1U || (view->access == 2U && view->modified))) {
+        result = ps1_mmce_fs_disc_commit(view->fd, view->tag, (uint32_t)view->base, (uint32_t)view->size);
+    }
+    if (view->access != 0U) {
+        sd_flush(view->fd);
+    }
+    if (sd_close(view->fd) && result == PS1_MMCE_FS_RESULT_OK) {
+        result = PS1_MMCE_FS_RESULT_IO_ERROR;
+    }
+    fs_invalidate_handle(view);
+    return result;
+}
+
+static void fs_close_views(bool undelivered_only) {
+    for (uint8_t i = 0U; i < PS1_MMCE_FS_MAX_VIEWS; ++i) {
+        if (fs_views[i].used && (!undelivered_only || !fs_views[i].delivered)) {
+            fs_close_view(&fs_views[i], true);
+        }
+    }
+}
+
 static ps1_mmce_fs_result_t fs_close_handle(fs_handle_t* handle) {
     ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
-    if (handle->used && handle->type == FS_HANDLE_DISC) {
+    if (handle->used && handle->view) {
+        result = fs_close_view(handle, false);
+    } else if (handle->used && handle->type == FS_HANDLE_DISC) {
+        fs_close_views(false); /* views end with their disc; uncommitted blobs are discarded */
         ps1_mmce_fs_disc_unmount();
         fs_invalidate_handle(handle);
     } else if (handle->used) {
@@ -133,6 +176,7 @@ static ps1_mmce_fs_result_t fs_close_handle(fs_handle_t* handle) {
 }
 
 static void fs_close_all_handles(void) {
+    fs_close_views(false);
     for (uint8_t i = 0U; i < PS1_MMCE_FS_MAX_HANDLES; ++i) {
         fs_close_handle(&fs_handles[i]);
     }
@@ -142,6 +186,7 @@ static void fs_close_all_handles(void) {
    can only be orphans from a dead transfer, so they are reclaimed on the next
    open and on abort. */
 static void fs_close_undelivered_handles(void) {
+    fs_close_views(true);
     for (uint8_t i = 0U; i < PS1_MMCE_FS_MAX_HANDLES; ++i) {
         fs_handle_t* handle = &fs_handles[i];
         if (handle->used && !handle->delivered) {
@@ -353,6 +398,100 @@ static void fs_close_disc(void) {
     fs_close_delivered_handle(FS_HANDLE_DISC);
 }
 
+static int fs_io_seek(fs_handle_t* handle, uint64_t target);
+
+/* OPEN_DISC_BLOB: handle = disc handle, flags = access, path[0][0..3] = tag. */
+static ps1_mmce_fs_result_t fs_prepare_view(fs_handle_t* view, uint8_t access, const char tag[4]) {
+    const char* image = ps1_mmce_fs_disc_path();
+    bool sect = !memcmp(tag, "SECT", 4);
+    if (image == NULL) {
+        return PS1_MMCE_FS_RESULT_BAD_HANDLE;
+    }
+    if (sect && access != 0U) {
+        return PS1_MMCE_FS_RESULT_ACCESS;
+    }
+    /* One writing view per disc: each SdFat file object writes its own idea
+       of the file size back on sync. */
+    for (uint8_t i = 0U; access != 0U && i < PS1_MMCE_FS_MAX_VIEWS; ++i) {
+        if (fs_views[i].used && fs_views[i].access != 0U) {
+            return PS1_MMCE_FS_RESULT_ACCESS;
+        }
+    }
+    view->fd = sd_open(image, access ? O_RDWR : O_RDONLY);
+    if (view->fd < 0) {
+        return access ? PS1_MMCE_FS_RESULT_ACCESS : PS1_MMCE_FS_RESULT_IO_ERROR;
+    }
+    ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
+    uint32_t offset = 0U, size = 0U;
+    if (sect) {
+        ps1_mmce_fs_disc_sectors(&view->base, &view->size);
+    } else if (access == 1U) {
+        view->base = (sd_filesize64(view->fd) + 4095U) & ~(uint64_t)4095U;
+        view->size = 0U;
+        if (view->base >= UINT32_MAX) {
+            result = PS1_MMCE_FS_RESULT_NO_SPACE;
+        }
+    } else {
+        result = ps1_mmce_fs_disc_find_blob(view->fd, tag, &offset, &size);
+        view->base = offset;
+        view->size = size;
+    }
+    view->access = access;
+    memcpy(view->tag, tag, 4);
+    view->view = true;
+    if (result == PS1_MMCE_FS_RESULT_OK && fs_io_seek(view, 0U) != 0) {
+        result = PS1_MMCE_FS_RESULT_IO_ERROR;
+    }
+    snprintf(view->path, sizeof(view->path), "%s", image);
+    return result;
+}
+
+static void fs_open_blob(void) {
+    uint8_t access = fs_op_data.flags, disc_handle = fs_op_data.handle;
+    char tag[4];
+    memcpy(tag, (const char*)fs_op_data.path[0], 4);
+    fs_op_data.handle = 0xFFU;
+    fs_close_undelivered_handles();
+    ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
+    int slot = -1;
+    for (uint8_t i = 0U; i < PS1_MMCE_FS_MAX_VIEWS && slot < 0; ++i) {
+        if (!fs_views[i].used) {
+            slot = i;
+        }
+    }
+    if (fs_find_delivered_handle(disc_handle, FS_HANDLE_DISC) == NULL) {
+        result = PS1_MMCE_FS_RESULT_BAD_HANDLE;
+    } else if (access > 2U) {
+        result = PS1_MMCE_FS_RESULT_INVALID;
+    } else if (slot < 0) {
+        result = PS1_MMCE_FS_RESULT_NO_HANDLES;
+    }
+    if (result == PS1_MMCE_FS_RESULT_OK) {
+        fs_handle_t* view = &fs_views[slot];
+        fs_invalidate_handle(view);
+        result = fs_prepare_view(view, access, tag);
+        if (result == PS1_MMCE_FS_RESULT_OK) {
+            view->used = true;
+            view->delivered = false;
+            view->readable = true;
+            view->writable = access != 0U;
+            view->type = FS_HANDLE_FILE;
+            fs_op_data.handle = (uint8_t)(PS1_MMCE_FS_FIRST_VIEW + slot);
+            if (__atomic_load_n(&fs_abort_request, __ATOMIC_ACQUIRE)) {
+                fs_close_view(view, true);
+                fs_op_data.handle = 0xFFU;
+                result = PS1_MMCE_FS_RESULT_INTERNAL;
+            }
+        } else if (view->fd >= 0) {
+            sd_close(view->fd);
+            fs_invalidate_handle(view);
+        } else {
+            fs_invalidate_handle(view);
+        }
+    }
+    fs_op_data.result = result;
+}
+
 /* One ring block of the active sector stream; same publication rules as a
    file read (a short block ends the stream with fs_op_data.result). */
 static bool fs_read_sectors_next_block(void) {
@@ -417,6 +556,88 @@ bool ps1_mmce_fs_is_disc_handle(uint8_t handle) {
     return fs_find_delivered_handle(handle, FS_HANDLE_DISC) != NULL;
 }
 
+/* File I/O for public file handles and views. A view's descriptor position
+   is absolute; these translate and bound it. */
+static uint64_t fs_io_tell(fs_handle_t* handle) {
+    uint64_t at = sd_tell64(handle->fd);
+    return handle->view ? (at > handle->base ? at - handle->base : 0U) : at;
+}
+
+static uint64_t fs_io_size(fs_handle_t* handle) {
+    return handle->view ? handle->size : sd_filesize64(handle->fd);
+}
+
+/* SdFat cannot seek past the end of a file: a replace view grows the file
+   with zeros up to the target first. */
+static bool fs_io_extend(fs_handle_t* handle, uint64_t absolute) {
+    static const uint8_t zeros[64];
+    uint64_t end = sd_filesize64(handle->fd);
+    if (absolute <= end) {
+        return true;
+    }
+    if (sd_seek64(handle->fd, (int64_t)end, SEEK_SET) != 0) {
+        return false;
+    }
+    while (end < absolute) {
+        uint32_t n = absolute - end < sizeof(zeros) ? (uint32_t)(absolute - end) : (uint32_t)sizeof(zeros);
+        uint32_t written = 0U;
+        if (sd_write_once(handle->fd, zeros, n, &written) != 0 || written != n) {
+            return false;
+        }
+        end += n;
+    }
+    return true;
+}
+
+static int fs_io_seek(fs_handle_t* handle, uint64_t target) {
+    if (!handle->view) {
+        return sd_seek64(handle->fd, (int64_t)target, SEEK_SET);
+    }
+    uint64_t absolute = handle->base + target;
+    if (handle->access == 1U) {
+        if (absolute > UINT32_MAX || !fs_io_extend(handle, absolute)) {
+            return -1;
+        }
+    } else if (target > handle->size) {
+        absolute = handle->base + handle->size; /* reads there give EOF */
+    }
+    return sd_seek64(handle->fd, (int64_t)absolute, SEEK_SET);
+}
+
+static int fs_io_read(fs_handle_t* handle, void* buffer, uint32_t count) {
+    if (handle->view) {
+        uint64_t at = fs_io_tell(handle);
+        uint64_t left = at < handle->size ? handle->size - at : 0U;
+        if (count > left) {
+            count = (uint32_t)left;
+        }
+        if (count == 0U) {
+            return 0;
+        }
+    }
+    return sd_read(handle->fd, buffer, count);
+}
+
+static int fs_io_write(fs_handle_t* handle, const void* buffer, uint32_t count, uint32_t* written) {
+    *written = 0U;
+    if (handle->view) {
+        uint64_t at = fs_io_tell(handle);
+        uint64_t limit = handle->access == 2U ? handle->size : (uint64_t)UINT32_MAX - handle->base;
+        if (at >= limit || count > limit - at) {
+            return -1; /* update: the blob's size is fixed */
+        }
+    }
+    int error = sd_write_once(handle->fd, buffer, count, written);
+    if (handle->view && *written) {
+        uint64_t end = fs_io_tell(handle);
+        handle->modified = true;
+        if (end > handle->size) {
+            handle->size = end;
+        }
+    }
+    return error;
+}
+
 static ps1_mmce_fs_result_t fs_validate_file_transfer(fs_handle_t* handle, bool writing, uint32_t maximum) {
     ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
     if (handle == NULL) {
@@ -449,7 +670,7 @@ static bool fs_fill_read_buffer(fs_handle_t* handle, uint8_t head) {
     if (requested_bytes > PS1_MMCE_FS_BLOCK_SIZE) {
         requested_bytes = PS1_MMCE_FS_BLOCK_SIZE;
     }
-    int read_count = sd_read(handle->fd, (void*)fs_op_data.buffer[head], requested_bytes);
+    int read_count = fs_io_read(handle, (void*)fs_op_data.buffer[head], requested_bytes);
     bool complete = read_count < 0;
     if (read_count < 0) {
         fs_op_data.result = PS1_MMCE_FS_RESULT_IO_ERROR;
@@ -499,7 +720,7 @@ static void fs_write_file(void) {
     }
     if (result == PS1_MMCE_FS_RESULT_OK && block_length != 0U) {
         uint32_t written_bytes = 0U;
-        int write_error = sd_write_once(handle->fd, (const void*)fs_op_data.buffer[0], block_length, &written_bytes);
+        int write_error = fs_io_write(handle, (const void*)fs_op_data.buffer[0], block_length, &written_bytes);
         fs_op_data.bytes_written = written_bytes;
         result = !write_error && written_bytes == block_length ? PS1_MMCE_FS_RESULT_OK : PS1_MMCE_FS_RESULT_IO_ERROR;
     }
@@ -510,8 +731,8 @@ static ps1_mmce_fs_result_t fs_get_seek_base(fs_handle_t* handle, uint64_t* base
     ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
     switch (fs_op_data.whence) {
         case SEEK_SET: *base = 0U; break;
-        case SEEK_CUR: *base = sd_tell64(handle->fd); break;
-        case SEEK_END: *base = sd_filesize64(handle->fd); break;
+        case SEEK_CUR: *base = fs_io_tell(handle); break;
+        case SEEK_END: *base = fs_io_size(handle); break;
         default: result = PS1_MMCE_FS_RESULT_INVALID; break;
     }
     return result;
@@ -533,7 +754,7 @@ static ps1_mmce_fs_result_t fs_resolve_seek_target(fs_handle_t* handle, uint64_t
 /* Publish the position only after storage confirms the seek. */
 static ps1_mmce_fs_result_t fs_seek_to_target(fs_handle_t* handle, uint64_t target) {
     ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_IO_ERROR;
-    if (sd_seek64(handle->fd, (int64_t)target, SEEK_SET) == 0) {
+    if (fs_io_seek(handle, target) == 0) {
         fs_op_data.position = target;
         result = PS1_MMCE_FS_RESULT_OK;
     }
@@ -790,7 +1011,7 @@ static void fs_read_at_reposition(void) {
         result = PS1_MMCE_FS_RESULT_ACCESS;
     } else if (fs_op_data.offset < 0 || fs_op_data.offset > (int64_t)UINT32_MAX) {
         result = PS1_MMCE_FS_RESULT_RANGE;
-    } else if (sd_seek64(handle->fd, fs_op_data.offset, SEEK_SET) != 0) {
+    } else if (fs_io_seek(handle, (uint64_t)fs_op_data.offset) != 0) {
         result = PS1_MMCE_FS_RESULT_IO_ERROR;
     } else {
         fs_ra.start = (uint32_t)fs_op_data.offset;
@@ -818,7 +1039,7 @@ static void fs_ra_task(void) {
         if (handle == NULL) {
             fs_ra_drop();
         } else if (chunk >= FS_RA_CHUNK || (chunk && chunk == FS_RA_SIZE - position)) {
-            int got = sd_read(handle->fd, fs_ra.buffer + position, chunk);
+            int got = fs_io_read(handle, fs_ra.buffer + position, chunk);
             if (got < 0) {
                 fs_ra.state = PS1_MMCE_FS_RA_ERROR;
             } else {
@@ -851,6 +1072,7 @@ static bool fs_execute_operation(uint32_t operation) {
         case PS1_MMCE_FS_OP_CLOSE_DISC: fs_close_disc(); break;
         case PS1_MMCE_FS_OP_READ_SECTORS: complete = fs_fill_sector_ring(); break;
         case PS1_MMCE_FS_OP_READ_AT: fs_read_at_reposition(); break;
+        case PS1_MMCE_FS_OP_OPEN_BLOB: fs_open_blob(); break;
         default: complete = false; break;
     }
     return complete;
@@ -895,6 +1117,9 @@ void ps1_mmce_fs_init(void) {
     for (uint8_t i = 0U; i < PS1_MMCE_FS_MAX_HANDLES; ++i) {
         fs_invalidate_handle(&fs_handles[i]);
     }
+    for (uint8_t i = 0U; i < PS1_MMCE_FS_MAX_VIEWS; ++i) {
+        fs_invalidate_handle(&fs_views[i]);
+    }
 
     fs_reset_operation_state();
     if (!fs_initialized) {
@@ -934,8 +1159,8 @@ void __time_critical_func(ps1_mmce_fs_finish_read)(void) {
 }
 
 void ps1_mmce_fs_mark_handle_delivered(uint8_t public_handle) {
-    if (public_handle != 0U && public_handle <= PS1_MMCE_FS_MAX_HANDLES) {
-        fs_handle_t* handle = &fs_handles[public_handle - 1U];
+    fs_handle_t* handle = fs_slot_of(public_handle);
+    if (handle != NULL) {
         if (handle->used) {
             __atomic_store_n(&handle->delivered, true, __ATOMIC_RELEASE);
         }
