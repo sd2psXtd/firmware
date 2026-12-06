@@ -1625,3 +1625,26 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
         break;
     }
 }
+
+
+inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_forward_tty)(void)
+{
+    MP_CMD_START();
+    mmceman_op_in_progress = true;
+
+    uint32_t write_size = 0;
+    op_data = ps2_mmceman_fs_get_op_data();
+    write_size = op_data.bytes_transferred % 4096;
+    if (write_size == 0)
+        write_size = 4096;
+    char *cptr = &op_data.buffer[0];
+
+    for (int i = 0; i < write_size; i++)
+        printf("%c", *cptr++);
+
+    memset(&op_data.buffer[0], 0, write_size);
+    op_data.bytes_written += write_size;
+
+    mmceman_op_in_progress = false;
+    MP_CMD_END();
+}
