@@ -22,4 +22,7 @@ bool dl_bridge_usb_take(uint32_t state, dl_usb_record *record);
 void dl_bridge_sio_prepare(uint8_t reply[DL_FRAME_SIZE]);
 void dl_bridge_sio_complete(const uint8_t reply[DL_FRAME_SIZE],
                             const uint8_t request[DL_FRAME_SIZE]);
+/* Display: payload bytes handed between the link and the USB queues since
+ * init (console -> host, host -> console). Any core; wraps. */
+void dl_bridge_stats(uint32_t *to_host, uint32_t *to_console);
 #endif

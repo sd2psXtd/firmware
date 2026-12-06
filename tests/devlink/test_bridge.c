@@ -34,6 +34,11 @@ int main(void)
     }
     assert(!dl_bridge_usb_take(first, &out));
     flush(); assert(dl_bridge_usb_take(first, &out) && out.payload[0] == 4);
+    {
+        uint32_t to_host, to_console;
+        dl_bridge_stats(&to_host, &to_console);
+        assert(to_host == 5 && to_console >= 1 && to_console <= 4);
+    }
     frame.type = DL_HELLO; frame.session = 2; frame.length = 0; frame.sequence = 0;
     exchange(&frame); assert((dl_bridge_usb_state() & 1) && dl_bridge_usb_state() != first);
     assert(!dl_bridge_usb_submit(first, &r));

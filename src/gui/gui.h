@@ -8,7 +8,8 @@ void gui_init(void);
 void gui_task(void);
 void gui_usb_storage(bool enabled);
 void gui_request_refresh(void);
-void gui_devlink_status(bool ready, bool connected);
+/* DevLink Mode: SIO responder running, host port open, console session linked */
+void gui_devlink_status(bool running, bool port_open, bool linked, uint32_t to_host, uint32_t to_console);
 void gui_mca_mode_changed(void);
 void gui_do_ps1_card_switch(void);
 void gui_do_ps2_card_switch(void);

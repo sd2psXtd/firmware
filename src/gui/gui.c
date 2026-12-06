@@ -530,13 +530,19 @@ static void evt_scr_menu(lv_event_t *event) {
     }
 }
 
-static bool devlink_ready, devlink_connected;
-static lv_obj_t *main_card_caption, *main_channel_caption;
+/* DevLink Mode screen (devlink/mode.c reports its state every task pass) */
+static lv_obj_t *scr_devlink, *devlink_port_lbl, *devlink_bus_icon, *devlink_out_lbl, *devlink_in_lbl,
+    *devlink_in_caption, *devlink_text_lbl, *devlink_out_indicator, *devlink_in_indicator;
+static bool devlink_running, devlink_port_open, devlink_linked;
+static uint32_t devlink_to_host, devlink_to_console;
 
-void gui_devlink_status(bool ready, bool connected) {
-    if (devlink_ready != ready || devlink_connected != connected) {
-        devlink_ready = ready;
-        devlink_connected = connected;
+void gui_devlink_status(bool running, bool port_open, bool linked, uint32_t to_host, uint32_t to_console) {
+    devlink_to_host = to_host;
+    devlink_to_console = to_console;
+    if (devlink_running != running || devlink_port_open != port_open || devlink_linked != linked) {
+        devlink_running = running;
+        devlink_port_open = port_open;
+        devlink_linked = linked;
         gui_request_refresh();
     }
 }
@@ -546,11 +552,6 @@ static void update_main_status(void) {
         return;
 
     int mode = settings_get_mode(true);
-    if (mode == MODE_DEVLINK) {
-        lv_label_set_text_static(main_capacity, "DevLink");
-        lv_label_set_text_static(main_status, settings_get_devlink_ps2() ? ICON_PS2 : ICON_PS1);
-        return;
-    }
     const char *console = ICON_PS1;
     if (mode == MODE_PS2) {
         switch (settings_get_ps2_variant()) {
@@ -629,8 +630,8 @@ static void create_main_screen(void) {
     const int panel_height = 28, heading_y = 3, value_y = 14;
     lv_obj_t *card = ui_panel(scr_main, 1, MAIN_HEADER_HEIGHT, 85, panel_height);
     lv_obj_t *channel = ui_panel(scr_main, 88, MAIN_HEADER_HEIGHT, 39, panel_height);
-    main_card_caption = ui_panel_label(card, heading_y, "Card");
-    main_channel_caption = ui_panel_label(channel, heading_y, "Chan");
+    ui_panel_label(card, heading_y, "Card");
+    ui_panel_label(channel, heading_y, "Chan");
 
     lv_anim_init(&main_scroll_animation);
     lv_anim_set_delay(&main_scroll_animation, 1000);
@@ -660,6 +661,108 @@ static void create_main_screen(void) {
     lv_obj_set_style_bg_color(g_write_indicator, COLOR_FG, 0);
     lv_obj_set_style_bg_opa(g_write_indicator, LV_OPA_COVER, 0);
     lv_obj_add_flag(g_write_indicator, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* DevLink screen: the menu button opens the menu (the main screen's card and
+ * channel keys have no meaning here). */
+static void evt_scr_devlink(lv_event_t *event) {
+    if (event->code == LV_EVENT_KEY) {
+        if (lv_indev_get_key(lv_indev_get_act()) == INPUT_KEY_MENU) {
+            lv_scr_load(scr_menu);
+            gui_menu_reset();
+            lv_event_stop_bubbling(event);
+            ui_state = UI_STATE_MENU;
+        }
+        time_screen = time_us_64();
+    }
+}
+
+static lv_obj_t *ui_indicator(lv_obj_t *parent, lv_coord_t x, lv_coord_t y) {
+    lv_obj_t *indicator = lv_obj_create(parent);
+    lv_obj_remove_style_all(indicator);
+    lv_obj_set_pos(indicator, x, y);
+    lv_obj_set_size(indicator, 4, 4);
+    lv_obj_set_style_bg_color(indicator, COLOR_FG, 0);
+    lv_obj_set_style_bg_opa(indicator, LV_OPA_COVER, 0);
+    lv_obj_add_flag(indicator, LV_OBJ_FLAG_HIDDEN);
+    return indicator;
+}
+
+static void ui_set_visible(lv_obj_t *obj, bool visible) {
+    if (visible == lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) {
+        if (visible)
+            lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* Same layout as the main screen: header (port state, console), two panels
+ * with the bytes each way, a text line and the menu hint. */
+static void create_devlink_screen(void) {
+    scr_devlink = ui_scr_create();
+    lv_obj_add_event_cb(scr_devlink, evt_scr_devlink, LV_EVENT_ALL, NULL);
+    const int status_y = (MAIN_HEADER_HEIGHT - STATUS_ICON_HEIGHT) / 2;
+    devlink_port_lbl = ui_label_create_at(scr_devlink, 3, status_y, "");
+    lv_obj_set_style_text_font(devlink_port_lbl, &status_font, 0);
+    devlink_bus_icon = ui_label_create(scr_devlink, "");
+    lv_obj_set_style_text_font(devlink_bus_icon, &status_font, 0);
+    lv_obj_align(devlink_bus_icon, LV_ALIGN_TOP_RIGHT, -2, status_y);
+
+    const int panel_height = 28, heading_y = 3, value_y = 14;
+    lv_obj_t *out = ui_panel(scr_devlink, 1, MAIN_HEADER_HEIGHT, 62, panel_height);
+    lv_obj_t *in = ui_panel(scr_devlink, 65, MAIN_HEADER_HEIGHT, 62, panel_height);
+    ui_panel_label(out, heading_y, "To PC");
+    devlink_in_caption = ui_panel_label(in, heading_y, "To PS1");
+    devlink_out_lbl = ui_panel_label(out, value_y, "");
+    devlink_in_lbl = ui_panel_label(in, value_y, "");
+    devlink_out_indicator = ui_indicator(scr_devlink, 56, 18);
+    devlink_in_indicator = ui_indicator(scr_devlink, 120, 18);
+
+    devlink_text_lbl = ui_label_create_at(scr_devlink, 2, 44, "");
+    ui_label_create_at(scr_devlink, 48, 54, "Menu");
+}
+
+/* Bytes as B, KB or MB (one decimal) */
+static void ui_label_set_bytes(lv_obj_t *label, uint32_t bytes) {
+    if (bytes < 1024u)
+        lv_label_set_text_fmt(label, "%luB", (unsigned long)bytes);
+    else if (bytes < 1024u * 1024u)
+        lv_label_set_text_fmt(label, "%lu.%luKB", (unsigned long)(bytes / 1024u),
+                              (unsigned long)(bytes % 1024u * 10u / 1024u));
+    else
+        lv_label_set_text_fmt(label, "%lu.%luMB", (unsigned long)(bytes >> 20),
+                              (unsigned long)((bytes & 0xfffffu) * 10u >> 20));
+}
+
+/* Counters change constantly during an upload; a few updates a second are
+ * enough and keep the display awake while data moves. */
+static void update_devlink_screen(bool force) {
+    static uint64_t last_update;
+    static uint32_t shown_out, shown_in;
+    const uint64_t now = time_us_64();
+    if (!force && now - last_update < 250 * 1000)
+        return;
+    last_update = now;
+
+    const uint32_t out = devlink_to_host, in = devlink_to_console;
+    const bool sending = out != shown_out, receiving = in != shown_in;
+    ui_set_visible(devlink_out_indicator, sending && !force);
+    ui_set_visible(devlink_in_indicator, receiving && !force);
+    if (!force && !sending && !receiving)
+        return;
+    if (!force)
+        oled_update_last_action_time();
+    shown_out = out;
+    shown_in = in;
+
+    const bool ps2 = settings_get_devlink_ps2();
+    lv_label_set_text_static(devlink_port_lbl, devlink_linked ? "Linked" : devlink_port_open ? "Port open" : "Port closed");
+    lv_label_set_text_static(devlink_bus_icon, ps2 ? ICON_PS2 : ICON_PS1);
+    lv_label_set_text_static(devlink_in_caption, ps2 ? "To PS2" : "To PS1");
+    ui_label_set_bytes(devlink_out_lbl, out);
+    ui_label_set_bytes(devlink_in_lbl, in);
+    lv_label_set_text_static(devlink_text_lbl, !devlink_running ? "Bus error" : ps2 ? "DevLink PS2" : "DevLink PS1");
 }
 
 static void create_cardswitch_screen(void) {
@@ -778,6 +881,7 @@ static void create_ui(void) {
 
     create_nav();
     create_main_screen();
+    create_devlink_screen();
     scr_menu = ui_scr_create();
     lv_obj_add_event_cb(scr_menu, evt_scr_menu, LV_EVENT_ALL, NULL);
     gui_menu_create(scr_menu);
@@ -919,7 +1023,7 @@ void gui_task(void) {
                 ui_state = UI_STATE_MAIN;
                 __attribute__((fallthrough));
             case UI_STATE_MAIN:
-                ui_goto_screen(scr_main);
+                ui_goto_screen(settings_get_mode(true) == MODE_DEVLINK ? scr_devlink : scr_main);
                 break;
             case UI_STATE_SWITCHING:
                 ui_goto_screen(scr_card_switch);
@@ -936,27 +1040,9 @@ void gui_task(void) {
 
     if (ui_state == UI_STATE_MAIN) {
         int mode = settings_get_mode(true);
-        if (refresh_gui) {
-            lv_label_set_text_static(main_card_caption, mode == MODE_DEVLINK ? "Link" : "Card");
-            lv_label_set_text_static(main_channel_caption, mode == MODE_DEVLINK ? "Bus" : "Chan");
-            if (mode == MODE_DEVLINK) {
-                lv_obj_add_flag(main_left_hint, LV_OBJ_FLAG_HIDDEN);
-                lv_obj_add_flag(main_right_hint, LV_OBJ_FLAG_HIDDEN);
-            } else {
-                lv_obj_clear_flag(main_left_hint, LV_OBJ_FLAG_HIDDEN);
-                lv_obj_clear_flag(main_right_hint, LV_OBJ_FLAG_HIDDEN);
-            }
-        }
-
         if (mode == MODE_DEVLINK) {
-            if (refresh_gui) {
-                update_main_status();
-                lv_label_set_text_static(scr_main_idx_lbl, devlink_connected ? "Connected" :
-                                         devlink_ready ? "Waiting" : "Bus error");
-                lv_label_set_text_static(scr_main_channel_lbl, settings_get_devlink_ps2() ? "PS2" : "PS1");
-                lv_label_set_text_static(src_main_title_lbl, "USB CDC");
-                refresh_gui = false;
-            }
+            update_devlink_screen(refresh_gui);
+            refresh_gui = false;
         } else if (mode == MODE_PS1) {
             static int displayed_card_idx = -1;
             static int displayed_card_channel = -1;

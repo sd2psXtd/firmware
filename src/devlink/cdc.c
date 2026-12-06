@@ -31,6 +31,10 @@ static void set_connected(bool connected) {
     (void)tud_cdc_n_write_clear(0);
 }
 
+bool devlink_cdc_port_open(void) {
+    return cdc.connected;
+}
+
 void devlink_cdc_stop(void) {
     set_connected(false);
 }

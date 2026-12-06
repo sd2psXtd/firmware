@@ -12,6 +12,7 @@ typedef struct {
 } queue;
 static queue to_sio, to_usb;
 static _Atomic uint32_t usb_epoch_shared, acknowledged_epoch, link_epoch_shared;
+static _Atomic uint32_t bytes_to_host, bytes_to_console;
 static uint32_t usb_epoch, observed_usb, link_epoch;
 static uint32_t state_token, state_usb, state_link;
 static bool usb_connected;
@@ -51,6 +52,7 @@ void dl_bridge_init(void)
     atomic_init(&to_usb.head, 0); atomic_init(&to_usb.tail, 0);
     atomic_init(&usb_epoch_shared, 0); atomic_init(&acknowledged_epoch, 0);
     atomic_init(&link_epoch_shared, 0);
+    atomic_init(&bytes_to_host, 0); atomic_init(&bytes_to_console, 0);
     usb_epoch = observed_usb = link_epoch = state_token = state_usb = state_link = 0;
     usb_connected = false;
     dl_link_init(&link, DL_RESPONDER);
@@ -118,11 +120,15 @@ void dl_bridge_sio_prepare(uint8_t reply[DL_FRAME_SIZE])
             v.usb_epoch = observed_usb; v.link_epoch = link_epoch;
             v.record.kind = DL_USB_DATA; v.record.length = link.rx_length;
             memcpy(v.record.payload, link.rx, link.rx_length);
-            if (push(&to_usb, &v)) (void)dl_link_take(&link, v.record.payload, DL_PAYLOAD_SIZE);
+            if (push(&to_usb, &v)) {
+                (void)dl_link_take(&link, v.record.payload, DL_PAYLOAD_SIZE);
+                atomic_fetch_add_explicit(&bytes_to_host, v.record.length, memory_order_relaxed);
+            }
         }
         while (peek(&to_sio, &v)) {
             if (v.usb_epoch != observed_usb || v.link_epoch != link_epoch) { pop(&to_sio); continue; }
             if (!dl_link_queue(&link, v.record.payload, v.record.length)) break;
+            atomic_fetch_add_explicit(&bytes_to_console, v.record.length, memory_order_relaxed);
             pop(&to_sio);
         }
     } else {
@@ -138,4 +144,9 @@ void dl_bridge_sio_complete(const uint8_t reply[DL_FRAME_SIZE], const uint8_t re
     (void)dl_link_complete(&link, reply, request);
     if (old_active != link.active || old_session != link.session)
         publish_link(link.active);
+}
+void dl_bridge_stats(uint32_t *to_host, uint32_t *to_console)
+{
+    *to_host = atomic_load_explicit(&bytes_to_host, memory_order_relaxed);
+    *to_console = atomic_load_explicit(&bytes_to_console, memory_order_relaxed);
 }

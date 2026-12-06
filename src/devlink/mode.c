@@ -54,8 +54,10 @@ void devlink_mode_init(void) {
 bool devlink_mode_task(void) {
     devlink_cdc_task();
 #if WITH_GUI
-    gui_devlink_status(atomic_load_explicit(&running, memory_order_acquire),
-                       (dl_bridge_usb_state() & 1u) != 0);
+    uint32_t to_host, to_console;
+    dl_bridge_stats(&to_host, &to_console);
+    gui_devlink_status(atomic_load_explicit(&running, memory_order_acquire), devlink_cdc_port_open(),
+                       (dl_bridge_usb_state() & 1u) != 0, to_host, to_console);
     input_task();
     gui_task();
     oled_task();

@@ -83,6 +83,8 @@ static option_menu_t vcomh_menu;
 #endif
 
 static void evt_menu_page(lv_event_t *event);
+static void restore_mode_page(void);
+static lv_obj_t *devlink_confirm_page;
 static void link_option_page(lv_obj_t *row, option_menu_t *option, const char *title, void (*build)(lv_obj_t *));
 
 /* create a navigatable UI menu container, so that the item (label) inside can be selected and clicked */
@@ -299,6 +301,8 @@ static void evt_menu_page(lv_event_t *event) {
             /* going back from the root page - let it handle in evt_scr_menu */
             if (ui_menu_get_cur_main_page(menu) == main_page)
                 return;
+            if (page == devlink_confirm_page)
+                restore_mode_page();
             ui_menu_go_back(menu);
             lv_obj_scroll_to_y(page, 0, false);  // reset scroll on the way out
             lv_event_stop_bubbling(event);
@@ -482,7 +486,56 @@ static void build_mode(lv_obj_t *page) {
     int mode = settings_get_mode(false);
     create_choice(page, "PS1", mode == MODE_PS1, evt_switch_mode, MODE_PS1);
     create_choice(page, "PS2", mode == MODE_PS2, evt_switch_mode, MODE_PS2);
-    create_choice(page, "DevLink", mode == MODE_DEVLINK, evt_switch_mode, MODE_DEVLINK);
+    if (mode == MODE_DEVLINK) {
+        create_choice(page, "DevLink", true, evt_switch_mode, MODE_DEVLINK);
+    } else {
+        /* DevLink replaces card emulation, so it asks first (as the USB Gecko mode does on FlipperMCE). */
+        lv_obj_t *cont = ui_menu_cont_create_nav(page);
+        ui_label_create_grow_scroll(cont, "DevLink");
+        ui_label_create(cont, ">");
+        ui_menu_set_load_page_event(menu, cont, devlink_confirm_page);
+    }
+}
+
+/* The mode page is freed once it is left; rebuild it before navigating back onto it. */
+static void restore_mode_page(void) {
+    if (option_page != mode_menu.page) {
+        gui_menu_collect();
+        option_page = mode_menu.page;
+        build_mode(option_page);
+        ((ui_menu_page_t *)option_page)->selected_item = 2; /* the DevLink row */
+    }
+}
+
+static void evt_devlink_confirm_back(lv_event_t *event) {
+    restore_mode_page();
+    ui_menu_go_back(menu);
+    lv_event_stop_bubbling(event);
+}
+
+static void evt_devlink_confirm_switch(lv_event_t *event) {
+    gui_menu_select_mode(MODE_DEVLINK);
+    lv_label_set_text(lbl_mode, mode_summary());
+    gui_menu_refresh_usb();
+    restore_mode_page();
+    ui_menu_go_back(menu); /* to Mode */
+    ui_menu_go_back(menu); /* to the main menu */
+    lv_event_stop_bubbling(event);
+}
+
+static void create_devlink_confirm_page(void) {
+    devlink_confirm_page = ui_menu_subpage_create(menu, "DevLink?");
+    static const char *const lines[] = {"Homebrew upload", "over USB.", "Card emulation", "stops."};
+    for (size_t i = 0; i < ARRAY_SIZE(lines); ++i) {
+        lv_obj_t *cont = ui_menu_cont_create(devlink_confirm_page);
+        ui_label_create(cont, lines[i]);
+    }
+    lv_obj_t *cont = ui_menu_cont_create_nav(devlink_confirm_page);
+    ui_label_create(cont, "Switch");
+    lv_obj_add_event_cb(cont, evt_devlink_confirm_switch, LV_EVENT_CLICKED, NULL);
+    cont = ui_menu_cont_create_nav(devlink_confirm_page);
+    ui_label_create(cont, "Back");
+    lv_obj_add_event_cb(cont, evt_devlink_confirm_back, LV_EVENT_CLICKED, NULL);
 }
 
 static void build_devlink_bus(lv_obj_t *page) {
@@ -719,6 +772,7 @@ void gui_menu_create(lv_obj_t *screen) {
 
     /* Main menu */
     main_page = ui_menu_subpage_create(menu, "Main Menu");
+    create_devlink_confirm_page();
     {
         lbl_mode = create_value_row(main_page, "Boot Mode", mode_summary());
         link_option_page(lv_obj_get_parent(lbl_mode), &mode_menu, "Mode", build_mode);
