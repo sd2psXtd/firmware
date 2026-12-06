@@ -716,8 +716,9 @@ static void create_devlink_screen(void) {
     devlink_in_caption = ui_panel_label(in, heading_y, "To PS1");
     devlink_out_lbl = ui_panel_label(out, value_y, "");
     devlink_in_lbl = ui_panel_label(in, value_y, "");
-    devlink_out_indicator = ui_indicator(scr_devlink, 56, 18);
-    devlink_in_indicator = ui_indicator(scr_devlink, 120, 18);
+    /* Top-left inside each panel, clear of the centred caption */
+    devlink_out_indicator = ui_indicator(scr_devlink, 3, MAIN_HEADER_HEIGHT + 3);
+    devlink_in_indicator = ui_indicator(scr_devlink, 67, MAIN_HEADER_HEIGHT + 3);
 
     devlink_text_lbl = ui_label_create_at(scr_devlink, 2, 44, "");
     ui_label_create_at(scr_devlink, 48, 54, "Menu");
