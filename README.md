@@ -76,4 +76,4 @@ PMC+ and PMCZero now support using the onboard buttons. They are assigned in the
 - **All Testers**: ripto, Vapor, seewood, john3d, rippenbiest, ... ❤️
 - **@niemasd**: For his [*GameDB-PSX*](https://github.com/niemasd/GameDB-PSX) database - Game naming and ID on PS1 would not be possible without it! ❤️
 
-The [experimental DevLink boot mode](doc/devlink.md) provides a dedicated PS1/PS2 development bridge.
+The [experimental DevLink Mode](doc/devlink.md) (USB serial `set mode devlink`) provides a PS1/PS2 development bridge on a second USB serial port.

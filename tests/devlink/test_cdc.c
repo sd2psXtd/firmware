@@ -23,23 +23,23 @@ int usb_session_get_mode(void) {
 }
 
 bool tud_cdc_n_connected(uint8_t interface) {
-    assert(interface == 0);
+    assert(interface == 1);
     return dtr;
 }
 
 void tud_cdc_n_read_flush(uint8_t interface) {
-    assert(interface == 0);
+    assert(interface == 1);
     input_offset = input_length;
 }
 
 bool tud_cdc_n_write_clear(uint8_t interface) {
-    assert(interface == 0);
+    assert(interface == 1);
     ++cleared;
     return true;
 }
 
 uint32_t tud_cdc_n_read(uint8_t interface, void *buffer, uint32_t length) {
-    assert(interface == 0 && length == 1);
+    assert(interface == 1 && length == 1);
     if (input_offset == input_length)
         return 0;
     *(uint8_t *)buffer = input[input_offset++];
@@ -47,7 +47,7 @@ uint32_t tud_cdc_n_read(uint8_t interface, void *buffer, uint32_t length) {
 }
 
 uint32_t tud_cdc_n_write(uint8_t interface, const void *buffer, uint32_t length) {
-    assert(interface == 0);
+    assert(interface == 1);
     if (!length)
         return 0;
     assert(received_count < sizeof(received) / sizeof(*received));
@@ -57,7 +57,7 @@ uint32_t tud_cdc_n_write(uint8_t interface, const void *buffer, uint32_t length)
 }
 
 uint32_t tud_cdc_n_write_flush(uint8_t interface) {
-    assert(interface == 0);
+    assert(interface == 1);
     return 1;
 }
 
@@ -86,8 +86,10 @@ int main(void) {
     assert(cleared == 0); /* Ordinary console CDC does not touch DevLink. */
 
     profile = USB_MODE_DEVLINK;
-    dtr = true;
     tud_cdc_line_state_cb(0, true, false);
+    assert(cleared == 0); /* The command port stays separate in DevLink Mode. */
+    dtr = true;
+    tud_cdc_line_state_cb(1, true, false);
     drain();
     check_link(0, false);
 
@@ -129,7 +131,7 @@ int main(void) {
     dtr = false;
     tud_umount_cb();
     dtr = true;
-    tud_cdc_line_state_cb(0, true, false);
+    tud_cdc_line_state_cb(1, true, false);
     drain();
     check_link(4, false);
     assert(dl_link_start(&launcher, 23));

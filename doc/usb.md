@@ -38,10 +38,11 @@ card down
 set card <idx> [channel <idx>]
 set game <id> [channel <idx>]
 set mode <ps1|ps2|mca|mass>
+set mode devlink [ps1|ps2]
 set variant <retail|proto|conquest|arcade>
 ```
 
-`reset bl` resets to the bootloader. `reset dev` restarts the firmware. Card, channel, and game commands affect the currently active mode. Setting a PS2 variant also switches the device to PS2 mode.
+`reset bl` resets to the bootloader. `reset dev` restarts the firmware. Card, channel, and game commands affect the currently active mode. Setting a PS2 variant also switches the device to PS2 mode. `set mode devlink` enters the developer-only [DevLink Mode](devlink.md), which adds a second USB serial port for DevLink data and stays set until `set mode ps1` or `set mode ps2`.
 
 ## General: USB PS3 Memory Card Adaptor Emulation
 

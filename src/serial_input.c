@@ -39,6 +39,7 @@ typedef enum {
     SERIAL_INPUT_CMD_PS2_MODE,
     SERIAL_INPUT_CMD_MCA_MODE,
     SERIAL_INPUT_CMD_MASS_MODE,
+    SERIAL_INPUT_CMD_DEVLINK_MODE,
     SERIAL_INPUT_CMD_PS2_VARIANT_RETAIL,
     SERIAL_INPUT_CMD_PS2_VARIANT_PROTO,
     SERIAL_INPUT_CMD_PS2_VARIANT_SC2,
@@ -83,6 +84,8 @@ static const char help_text[] =
     "  set card <idx> [channel <idx>]      - Set card with optional channel\n"
     "  set game <id> [channel <idx>]       - Set game with optional channel\n"
     "  set mode <mode>                     - Set mode: ps1, ps2, mca, mass\n"
+    "  set mode devlink [ps1|ps2]          - DevLink Mode on the PS1 or PS2 bus (default: the\n"
+    "                                        current one); stays set until 'set mode ps1|ps2'\n"
     "  set variant <variant>               - Set PS2 variant: retail, proto, conquest, arcade\n";
 
 static char in_buffer[SERIAL_INPUT_BUFFER_SIZE];
@@ -345,6 +348,21 @@ static void parse_command(char* input, serial_input_cmd_data_t* cmd_data) {
         } else {
             strcpy(cmd_data->gameid, argv[2]);
         }
+    } else if ((argc == 3 || argc == 4) && (strcmp(argv[0], "set") == 0) && (strcmp(argv[1], "mode") == 0) &&
+               (strcmp(argv[2], "devlink") == 0)) {
+        /* idx: bus, 0 PS1, 1 PS2, -1 keep the DevLink bus or follow the card mode */
+        cmd_data->cmd = SERIAL_INPUT_CMD_DEVLINK_MODE;
+        cmd_data->idx = -1;
+        if (argc == 4) {
+            if (strcmp(argv[3], "ps1") == 0) {
+                cmd_data->idx = 0;
+            } else if (strcmp(argv[3], "ps2") == 0) {
+                cmd_data->idx = 1;
+            } else {
+                cmd_data->cmd = SERIAL_INPUT_CMD_INVALID;
+                cmd_data->error = "DevLink bus must be ps1 or ps2";
+            }
+        }
     } else if ((argc == 3) && (strcmp(argv[0], "set") == 0) && (strcmp(argv[1], "mode") == 0)) {
         if (strcmp(argv[2], "ps1") == 0) {
             cmd_data->cmd = SERIAL_INPUT_CMD_PS1_MODE;
@@ -356,7 +374,7 @@ static void parse_command(char* input, serial_input_cmd_data_t* cmd_data) {
             cmd_data->cmd = SERIAL_INPUT_CMD_MASS_MODE;
         } else {
             cmd_data->cmd = SERIAL_INPUT_CMD_INVALID;
-            cmd_data->error = "Mode must be one of: ps1, ps2, mca, mass";
+            cmd_data->error = "Mode must be one of: ps1, ps2, mca, mass, devlink";
         }
     } else if ((argc == 3) && (strcmp(argv[0], "set") == 0) && (strcmp(argv[1], "variant") == 0)) {
         if (strcmp(argv[2], "retail") == 0) {
@@ -383,6 +401,31 @@ static void execute_command(const serial_input_cmd_data_t* cmd_data) {
         cmd_data->cmd != SERIAL_INPUT_CMD_INVALID) {
         printf("Busy: USB storage owns the SD card\n");
         return;
+    }
+    if (settings_get_mode(true) == MODE_DEVLINK) {
+        /* No card is emulated: only the commands that do not need one. */
+        switch (cmd_data->cmd) {
+            case SERIAL_INPUT_CMD_CHANNEL_UP:
+            case SERIAL_INPUT_CMD_CHANNEL_DOWN:
+            case SERIAL_INPUT_CMD_CHANNEL_IDX:
+            case SERIAL_INPUT_CMD_CARD_UP:
+            case SERIAL_INPUT_CMD_CARD_DOWN:
+            case SERIAL_INPUT_CMD_CARD_IDX:
+            case SERIAL_INPUT_CMD_GAMEID:
+            case SERIAL_INPUT_CMD_MCA_MODE:
+                printf("Not available in DevLink Mode; leave it with 'set mode ps1' or 'set mode ps2'\n");
+                return;
+            case SERIAL_INPUT_CMD_MASS_MODE:
+            case SERIAL_INPUT_CMD_LS:
+            case SERIAL_INPUT_CMD_STAT:
+                if (!sd_is_initialized()) {
+                    printf("No SD card\n");
+                    return;
+                }
+                break;
+            default:
+                break;
+        }
     }
     switch (cmd_data->cmd) {
         case SERIAL_INPUT_CMD_NONE:
@@ -489,6 +532,19 @@ static void execute_command(const serial_input_cmd_data_t* cmd_data) {
             gui_mca_mode_changed();
             #endif
             break;
+        case SERIAL_INPUT_CMD_DEVLINK_MODE: {
+            bool ps2 = cmd_data->idx < 0 ? (settings_get_mode(true) == MODE_DEVLINK ? settings_get_devlink_ps2()
+                                                                                    : settings_get_mode(true) == MODE_PS2)
+                                         : cmd_data->idx == 1;
+            printf("Set Mode: DevLink (%s bus). USB re-enumerates with a second serial port for DevLink data.\n",
+                   ps2 ? "PS2" : "PS1");
+            settings_set_devlink_ps2(ps2);
+            settings_set_mode(MODE_DEVLINK);
+            #if WITH_GUI
+            gui_request_refresh();
+            #endif
+            break;
+        }
         case SERIAL_INPUT_CMD_MASS_MODE:
             printf("Switching USB to Mass Storage (eject to return)\n");
             settings_set_usb_mode(USB_MODE_MASS);
@@ -538,7 +594,10 @@ static void execute_command(const serial_input_cmd_data_t* cmd_data) {
             printf("Commit: %s\n", sd2psx_commit);
             printf("Branch: %s\n", sd2psx_branch);
             printf("HW Variant: %s\n", sd2psx_variant);
-            printf("Mode: %s\n", (settings_get_mode(true) == MODE_PS2) ? "PS2" : "PS1");
+            if (settings_get_mode(true) == MODE_DEVLINK)
+                printf("Mode: DevLink (%s bus)\n", settings_get_devlink_ps2() ? "PS2" : "PS1");
+            else
+                printf("Mode: %s\n", (settings_get_mode(true) == MODE_PS2) ? "PS2" : "PS1");
             printf("PS2 Variant: %s\n", variant_name);
             break;
         }

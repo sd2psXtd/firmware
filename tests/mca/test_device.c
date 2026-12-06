@@ -340,13 +340,16 @@ static void test_usb_session_switch(void) {
     usb_session_prepare();
     usb_session_start();
     assert(usb_initialized && usb_session_get_mode() == USB_MODE_DEVLINK);
-    assert(cdc_starts == 2 && !mca_device_profile_is_mca());
+    /* DevLink Mode keeps the command port (stdio) next to its data port. */
+    assert(cdc_starts == 3 && !mca_device_profile_is_mca());
     unsigned previous_resets = bootsel_calls;
     cdc_line_coding_t line_coding = {.bit_rate = 1200};
-    tud_cdc_line_coding_cb(0, &line_coding);
+    tud_cdc_line_coding_cb(1, &line_coding); /* data port: any rate */
     assert(bootsel_calls == previous_resets);
+    tud_cdc_line_coding_cb(0, &line_coding); /* command port: bootloader */
+    assert(bootsel_calls == previous_resets + 1);
     usb_session_end_mode();
-    assert(!usb_initialized && devlink_stops == 1 && cdc_stops == 2 && disconnects == 4);
+    assert(!usb_initialized && devlink_stops == 1 && cdc_stops == 3 && disconnects == 4);
 }
 
 int main(void) {

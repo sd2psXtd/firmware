@@ -64,7 +64,7 @@ bool mca_device_profile_is_mca(void) {
 }
 
 static void usb_session_stop(void) {
-    bool stdio_profile = !profile_mca && session_usb_mode != USB_MODE_DEVLINK;
+    bool stdio_profile = !profile_mca;
     if (session_usb_mode == USB_MODE_DEVLINK)
         devlink_cdc_stop();
     if (stdio_profile) {
@@ -105,7 +105,7 @@ void usb_session_start(void) {
     if (tud_inited())
         return;
     tusb_init();
-    if (!profile_mca && session_usb_mode != USB_MODE_DEVLINK) {
+    if (!profile_mca) {
         stdio_usb_init();
 #if DEBUG_USB_UART
         static bool startup_waited;
@@ -297,7 +297,8 @@ usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count) {
 }
 
 void tud_cdc_line_coding_cb(uint8_t interface_number, cdc_line_coding_t const *coding) {
-    (void)interface_number;
-    if (session_usb_mode != USB_MODE_DEVLINK && coding->bit_rate == 1200)
+    /* 1200 baud on the command port enters the bootloader; the DevLink data
+       port (CDC instance 1) carries any rate. */
+    if (interface_number == 0 && coding->bit_rate == 1200)
         rom_reset_usb_boot_extra(-1, 0, false);
 }

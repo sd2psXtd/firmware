@@ -20,6 +20,11 @@
 #define CDC_EP_OUT   0x02
 #define CDC_EP_IN    0x82
 
+/* DevLink Mode: the data port, next to the command port */
+#define DEVLINK_EP_NOTIF 0x84
+#define DEVLINK_EP_OUT   0x05
+#define DEVLINK_EP_IN    0x85
+
 static tusb_desc_device_t const desc_pico_device = {
     .bLength = sizeof(tusb_desc_device_t),
     .bDescriptorType = TUSB_DESC_DEVICE,
@@ -47,8 +52,9 @@ static tusb_desc_device_t const desc_storage_device = {
     .iSerialNumber = 3, .bNumConfigurations = 1,
 };
 
-/* Local development profile uses the board's CDC PID with a distinct
-   device revision and serial suffix to separate its host instance. */
+/* DevLink Mode uses the board's CDC PID with a distinct device revision and
+   serial suffix, so hosts keep its two serial ports apart from the normal
+   profile's single port. */
 static tusb_desc_device_t const desc_devlink_device = {
     .bLength = sizeof(tusb_desc_device_t), .bDescriptorType = TUSB_DESC_DEVICE,
     .bcdUSB = 0x0200, .bDeviceClass = TUSB_CLASS_MISC,
@@ -117,10 +123,15 @@ static uint8_t const desc_storage[] = {
     TUD_MSC_DESCRIPTOR(ITF_PICO_TOTAL, 0, 0x03, 0x83, 64),
 };
 
-#define DEVLINK_TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN)
+/* Command port and picotool reset as usual, plus the DevLink data port
+   (interfaces ITF_PICO_TOTAL and ITF_PICO_TOTAL + 1, CDC instance 1). */
+#define DEVLINK_TOTAL_LEN (PICO_TOTAL_LEN + TUD_CDC_DESC_LEN)
 static uint8_t const desc_devlink[] = {
-    TUD_CONFIG_DESCRIPTOR(1, 2, 0, DEVLINK_TOTAL_LEN, 0x00, 250),
+    TUD_CONFIG_DESCRIPTOR(1, ITF_PICO_TOTAL + 2, 0, DEVLINK_TOTAL_LEN, 0x00, 250),
     TUD_CDC_DESCRIPTOR(ITF_CDC, 4, CDC_EP_NOTIF, 8, CDC_EP_OUT, CDC_EP_IN, 64),
+    9, TUSB_DESC_INTERFACE, ITF_RESET, 0, 0, TUSB_CLASS_VENDOR_SPECIFIC,
+        RESET_INTERFACE_SUBCLASS, RESET_INTERFACE_PROTOCOL, 5,
+    TUD_CDC_DESCRIPTOR(ITF_PICO_TOTAL, 6, DEVLINK_EP_NOTIF, 8, DEVLINK_EP_OUT, DEVLINK_EP_IN, 64),
 };
 
 uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
@@ -135,7 +146,7 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
     static uint16_t desc[20];
     static char serial[PICO_UNIQUE_BOARD_ID_SIZE_BYTES * 2 + 1];
     static char const *const strings[] = {
-        NULL, "Raspberry Pi", "Pico", serial, "Board CDC", "Reset",
+        NULL, "Raspberry Pi", "Pico", serial, "Board CDC", "Reset", "PSX DevLink",
     };
     static char devlink_serial[PICO_UNIQUE_BOARD_ID_SIZE_BYTES * 2 + sizeof("-DL")];
     uint8_t len = 0;
@@ -152,7 +163,7 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
 
     char const *str = strings[index];
     if (usb_session_get_mode() == USB_MODE_DEVLINK) {
-        if (index == 2 || index == 4)
+        if (index == 2)
             str = "PSX DevLink";
         else if (index == 3) {
             if (!devlink_serial[0]) {

@@ -48,18 +48,17 @@ static void check_bootloader_reset(void) {
         reset_usb_boot(0, 0);
 }
 
-static void debug_task(bool commands) {
+static void debug_task(void) {
     bool wrote_debug_output = false;
     while (true) {
         char ch = debug_get();
         if (ch) {
-            if (commands && !wrote_debug_output) {
+            if (!wrote_debug_output) {
                 serial_input_begin_output();
             }
             wrote_debug_output = true;
             #if DEBUG_USB_UART
-                if (commands)
-                    putchar(ch);
+                putchar(ch);
             #else
                 if (ch == '\n')
                     uart_putc_raw(UART_PERIPH, '\r');
@@ -70,11 +69,9 @@ static void debug_task(bool commands) {
         }
     }
 
-    if (commands) {
-        if (wrote_debug_output)
-            serial_input_notify_output();
-        serial_input_process();
-    }
+    if (wrote_debug_output)
+        serial_input_notify_output();
+    serial_input_process();
 }
 
 
@@ -169,7 +166,7 @@ int main() {
         usb_session_start();
         while (true) {
             usb_session_poll();
-            debug_task(usb_mode != USB_MODE_DEVLINK);
+            debug_task();
             bool mode_running = mode_task();
             if (!usb_session_continue(mode_running))
                 break;
