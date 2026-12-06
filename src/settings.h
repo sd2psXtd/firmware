@@ -37,7 +37,8 @@ void settings_set_ps2_maxchannels(uint8_t x);
 enum {
     MODE_PS1 = 0,
     MODE_PS2 = 1,
-    MODE_TEMP_PS1 = 2
+    MODE_TEMP_PS1 = 2,
+    MODE_DEVLINK = 3
 };
 
 enum {
@@ -50,14 +51,17 @@ enum {
 enum {
     USB_MODE_UART = 0,
     USB_MODE_MCA = 1,
-    USB_MODE_MASS = 2
+    USB_MODE_MASS = 2,
+    USB_MODE_DEVLINK = 3
 };
 
-/* current includes the RAM-only Mass override; false returns the saved mode. */
+/* Current includes the temporary Mass and dedicated DevLink USB profiles. */
 int settings_get_usb_mode(bool current);
 void settings_set_usb_mode(int mode);
 int settings_get_mode(bool current);
 void settings_set_mode(int mode);
+bool settings_get_devlink_ps2(void);
+void settings_set_devlink_ps2(bool ps2);
 bool settings_get_mca_enabled(void);
 void settings_set_mca_enabled(bool enabled);
 bool settings_get_tap_switches_card(void);

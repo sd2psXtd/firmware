@@ -13,6 +13,7 @@
 #include "input.h"
 #include "config.h"
 #include "debug.h"
+#include "devlink/mode.h"
 #include "pico/time.h"
 #include "sd.h"
 #include "settings.h"
@@ -47,18 +48,18 @@ static void check_bootloader_reset(void) {
         reset_usb_boot(0, 0);
 }
 
-static void debug_task(void) {
-
+static void debug_task(bool commands) {
     bool wrote_debug_output = false;
     while (true) {
         char ch = debug_get();
         if (ch) {
-            if (!wrote_debug_output) {
+            if (commands && !wrote_debug_output) {
                 serial_input_begin_output();
             }
             wrote_debug_output = true;
             #if DEBUG_USB_UART
-                putchar(ch);
+                if (commands)
+                    putchar(ch);
             #else
                 if (ch == '\n')
                     uart_putc_raw(UART_PERIPH, '\r');
@@ -69,10 +70,11 @@ static void debug_task(void) {
         }
     }
 
-    if (wrote_debug_output) {
-        serial_input_notify_output();
+    if (commands) {
+        if (wrote_debug_output)
+            serial_input_notify_output();
+        serial_input_process();
     }
-    serial_input_process();
 }
 
 
@@ -109,7 +111,7 @@ int main() {
     settings_init();
     usb_session_init();
 #if WITH_PSRAM
-    psram_init();
+    bool psram_ready = false;
 #endif
     game_db_init();
 
@@ -117,22 +119,40 @@ int main() {
     led_init();
 #endif
 
-    sd_init();
+    if (settings_get_mode(false) == MODE_DEVLINK)
+        sd_init_optional();
+    else
+        sd_init();
 
     while (1) {
         /* Load the SD settings before choosing the mode, USB identity, and
          * memory-card backend for this session. Keep the per-session reload
          * so settings changed on SD are observed after every mode switch. */
+        if (settings_get_mode(true) != MODE_DEVLINK ||
+            settings_get_usb_mode(true) == USB_MODE_MASS)
+            sd_init();
         settings_load_sd();
         usb_session_prepare();
+        int usb_mode = usb_session_get_mode();
+#if WITH_PSRAM
+        if (!psram_ready && usb_mode != USB_MODE_DEVLINK && usb_mode != USB_MODE_MASS) {
+            psram_init();
+            psram_ready = true;
+        }
+#endif
         void (*mode_init)(void);
         bool (*mode_task)(void);
         void (*mode_deinit)(void);
-        if (USB_MODE_MASS == settings_get_usb_mode(true)) {
+        if (usb_mode == USB_MODE_MASS) {
             QPRINTF("Starting USB storage mode...\n");
             mode_init = usb_storage_init;
             mode_task = usb_storage_task;
             mode_deinit = usb_storage_deinit;
+        } else if (usb_mode == USB_MODE_DEVLINK) {
+            QPRINTF("Starting DevLink mode...\n");
+            mode_init = devlink_mode_init;
+            mode_task = devlink_mode_task;
+            mode_deinit = devlink_mode_deinit;
         } else if (settings_get_mode(true) == MODE_PS2) {
             QPRINTF("Starting PS2 mode...\n");
             mode_init = ps2_init;
@@ -149,7 +169,7 @@ int main() {
         usb_session_start();
         while (true) {
             usb_session_poll();
-            debug_task();
+            debug_task(usb_mode != USB_MODE_DEVLINK);
             bool mode_running = mode_task();
             if (!usb_session_continue(mode_running))
                 break;

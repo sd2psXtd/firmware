@@ -16,5 +16,6 @@ bool settings_get_ps1_controllercombo(void);
 #define USB_MODE_UART 0
 #define USB_MODE_MCA 1
 #define USB_MODE_MASS 2
+#define USB_MODE_DEVLINK 3
 int settings_get_usb_mode(bool current);
 void settings_set_usb_mode(int mode);

@@ -27,7 +27,8 @@ static bool fail_next_xfer;
 static bool endpoint_busy[256];
 static int usb_mode;
 static bool usb_initialized;
-static unsigned disconnects, cdc_starts, cdc_stops, reply_drains;
+static unsigned disconnects, cdc_starts, cdc_stops, reply_drains, devlink_stops;
+void devlink_cdc_stop(void) { ++devlink_stops; }
 
 stdio_driver_t stdio_usb;
 int settings_get_usb_mode(bool current) { assert(current); return usb_mode; }
@@ -334,6 +335,18 @@ static void test_usb_session_switch(void) {
     /* Eject ends USB before storage deinit restores the underlying profile. */
     usb_session_end_mode();
     assert(!usb_initialized && cdc_stops == 2 && disconnects == 3);
+
+    usb_mode = USB_MODE_DEVLINK;
+    usb_session_prepare();
+    usb_session_start();
+    assert(usb_initialized && usb_session_get_mode() == USB_MODE_DEVLINK);
+    assert(cdc_starts == 2 && !mca_device_profile_is_mca());
+    unsigned previous_resets = bootsel_calls;
+    cdc_line_coding_t line_coding = {.bit_rate = 1200};
+    tud_cdc_line_coding_cb(0, &line_coding);
+    assert(bootsel_calls == previous_resets);
+    usb_session_end_mode();
+    assert(!usb_initialized && devlink_stops == 1 && cdc_stops == 2 && disconnects == 4);
 }
 
 int main(void) {

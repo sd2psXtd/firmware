@@ -1,6 +1,8 @@
 #include "mca_device.h"
 #include "settings.h"
 
+#include <string.h>
+
 #include "pico/stdio_usb/reset_interface.h"
 #include "pico/unique_id.h"
 #include "tusb.h"
@@ -45,6 +47,17 @@ static tusb_desc_device_t const desc_storage_device = {
     .iSerialNumber = 3, .bNumConfigurations = 1,
 };
 
+/* Local development profile uses the board's CDC PID with a distinct
+   device revision and serial suffix to separate its host instance. */
+static tusb_desc_device_t const desc_devlink_device = {
+    .bLength = sizeof(tusb_desc_device_t), .bDescriptorType = TUSB_DESC_DEVICE,
+    .bcdUSB = 0x0200, .bDeviceClass = TUSB_CLASS_MISC,
+    .bDeviceSubClass = MISC_SUBCLASS_COMMON, .bDeviceProtocol = MISC_PROTOCOL_IAD,
+    .bMaxPacketSize0 = 64, .idVendor = PICO_VID, .idProduct = PICO_CDC_PID,
+    .bcdDevice = 0x0101, .iManufacturer = 1, .iProduct = 2,
+    .iSerialNumber = 3, .bNumConfigurations = 1,
+};
+
 static tusb_desc_device_t const desc_mca_device = {
     .bLength = sizeof(tusb_desc_device_t),
     .bDescriptorType = TUSB_DESC_DEVICE,
@@ -61,6 +74,7 @@ static tusb_desc_device_t const desc_mca_device = {
 
 uint8_t const *tud_descriptor_device_cb(void) {
     if (usb_session_get_mode() == USB_MODE_MASS) return (uint8_t const *)&desc_storage_device;
+    if (usb_session_get_mode() == USB_MODE_DEVLINK) return (uint8_t const *)&desc_devlink_device;
     return (uint8_t const *)(mca_device_profile_is_mca() ? &desc_mca_device : &desc_pico_device);
 }
 
@@ -103,9 +117,16 @@ static uint8_t const desc_storage[] = {
     TUD_MSC_DESCRIPTOR(ITF_PICO_TOTAL, 0, 0x03, 0x83, 64),
 };
 
+#define DEVLINK_TOTAL_LEN (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN)
+static uint8_t const desc_devlink[] = {
+    TUD_CONFIG_DESCRIPTOR(1, 2, 0, DEVLINK_TOTAL_LEN, 0x00, 250),
+    TUD_CDC_DESCRIPTOR(ITF_CDC, 4, CDC_EP_NOTIF, 8, CDC_EP_OUT, CDC_EP_IN, 64),
+};
+
 uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
     (void)index;
     if (usb_session_get_mode() == USB_MODE_MASS) return desc_storage;
+    if (usb_session_get_mode() == USB_MODE_DEVLINK) return desc_devlink;
     return mca_device_profile_is_mca() ? desc_mca : desc_pico;
 }
 
@@ -116,6 +137,7 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
     static char const *const strings[] = {
         NULL, "Raspberry Pi", "Pico", serial, "Board CDC", "Reset",
     };
+    static char devlink_serial[PICO_UNIQUE_BOARD_ID_SIZE_BYTES * 2 + sizeof("-DL")];
     uint8_t len = 0;
 
     if (index == 0) {
@@ -129,6 +151,17 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
         pico_get_unique_board_id_string(serial, sizeof(serial));
 
     char const *str = strings[index];
+    if (usb_session_get_mode() == USB_MODE_DEVLINK) {
+        if (index == 2 || index == 4)
+            str = "PSX DevLink";
+        else if (index == 3) {
+            if (!devlink_serial[0]) {
+                pico_get_unique_board_id_string(devlink_serial, sizeof(serial));
+                memcpy(devlink_serial + sizeof(serial) - 1, "-DL", sizeof("-DL"));
+            }
+            str = devlink_serial;
+        }
+    }
     while (len < 19 && str[len]) {
         desc[1 + len] = (uint8_t)str[len];
         ++len;

@@ -62,6 +62,9 @@ typedef struct {
 #define SETTINGS_SYS_FLAGS_DIM_SHIFT        3
 #define SETTINGS_SYS_FLAGS_DIM_MASK         (3u << SETTINGS_SYS_FLAGS_DIM_SHIFT)
 #define SETTINGS_SYS_FLAGS_TAP_SWITCHES_CARD (1u << 5)
+#define SETTINGS_SYS_FLAGS_DEVLINK           (1u << 6)
+#define SETTINGS_SYS_FLAGS_DEVLINK_PS2       (1u << 7)
+#define SETTINGS_SYS_FLAGS_BOOT_MODE        (SETTINGS_SYS_FLAGS_PS2_MODE | SETTINGS_SYS_FLAGS_DEVLINK)
 #define SETTINGS_SYS_FLAGS_FLASH_ONLY       (SETTINGS_SYS_FLAGS_DIM_MASK | SETTINGS_SYS_FLAGS_TAP_SWITCHES_CARD)
 
 /* Zero in existing settings selects the 20-second default. */
@@ -147,9 +150,19 @@ static int parse_card_configuration(void *user, const char *section, const char 
         } else if (strcmp(value, "CONQUEST") == 0) {
             _s->ps2_variant = PS2_VARIANT_SC2;
         }
-    } else if (MATCH("General", "Mode")
-        && (strcmp(value, "PS2") == 0) != ((_s->sys_flags & SETTINGS_SYS_FLAGS_PS2_MODE) > 0)) {
-        _s->sys_flags ^= SETTINGS_SYS_FLAGS_PS2_MODE;
+    } else if (MATCH("General", "Mode")) {
+        if (strcmp(value, "DevLink") == 0) {
+            _s->sys_flags |= SETTINGS_SYS_FLAGS_DEVLINK;
+        } else if (strcmp(value, "PS1") == 0 || strcmp(value, "PS2") == 0) {
+            _s->sys_flags &= ~SETTINGS_SYS_FLAGS_BOOT_MODE;
+            if (strcmp(value, "PS2") == 0)
+                _s->sys_flags |= SETTINGS_SYS_FLAGS_PS2_MODE;
+        }
+    } else if (MATCH("General", "DevLinkBus")) {
+        if (strcmp(value, "PS2") == 0)
+            _s->sys_flags |= SETTINGS_SYS_FLAGS_DEVLINK_PS2;
+        else if (strcmp(value, "PS1") == 0)
+            _s->sys_flags &= ~SETTINGS_SYS_FLAGS_DEVLINK_PS2;
     } else if (MATCH("General", "FlippedScreen")
         && DIFFERS(value, ((_s->sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) > 0))) {
         _s->sys_flags ^= SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY;
@@ -197,6 +210,9 @@ static void settings_deserialize(void) {
 }
 
 static void settings_serialize(void) {
+    if (!sd_is_initialized())
+        return;
+
     int fd;
     // Only serialize if required
     if (serialized_settings.ps1_maxcardidx == settings.ps1_maxcardidx &&
@@ -219,7 +235,10 @@ static void settings_serialize(void) {
         char line_buffer[256] = { 0x0 };
         int written = snprintf(line_buffer, 256, "[General]\n");
         sd_write(fd, line_buffer, written);
-        written = snprintf(line_buffer, 256, "Mode=%s\n", ((settings.sys_flags & SETTINGS_SYS_FLAGS_PS2_MODE) > 0) ? "PS2" : "PS1");
+        int mode = settings_get_mode(false);
+        written = snprintf(line_buffer, 256, "Mode=%s\nDevLinkBus=%s\n",
+                           mode == MODE_DEVLINK ? "DevLink" : mode == MODE_PS2 ? "PS2" : "PS1",
+                           settings_get_devlink_ps2() ? "PS2" : "PS1");
         sd_write(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "FlippedScreen=%s\n", ((settings.sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) > 0) ? "ON" : "OFF");
         sd_write(fd, line_buffer, written);
@@ -322,7 +341,7 @@ void settings_init(void) {
     }
 
 
-    tempmode = settings.sys_flags & SETTINGS_SYS_FLAGS_PS2_MODE;
+    tempmode = settings_get_mode(false);
     temp_usb_mode = USB_MODE_UART;
 }
 
@@ -484,12 +503,22 @@ void settings_set_ps1_boot_channel(int chan) {
 }
 
 int settings_get_mode(bool current) {
+    if (settings.sys_flags & SETTINGS_SYS_FLAGS_DEVLINK)
+        return MODE_DEVLINK;
     if (current && tempmode == MODE_TEMP_PS1)
         return MODE_PS1;
-    else if (!(settings.sys_flags & SETTINGS_SYS_FLAGS_PS2_MODE))
-        return MODE_PS1;
-    else
-        return MODE_PS2;
+    return (settings.sys_flags & SETTINGS_SYS_FLAGS_PS2_MODE) ? MODE_PS2 : MODE_PS1;
+}
+
+bool settings_get_devlink_ps2(void) {
+    return (settings.sys_flags & SETTINGS_SYS_FLAGS_DEVLINK_PS2) != 0;
+}
+
+void settings_set_devlink_ps2(bool ps2) {
+    if (ps2 != settings_get_devlink_ps2()) {
+        settings.sys_flags ^= SETTINGS_SYS_FLAGS_DEVLINK_PS2;
+        SETTINGS_UPDATE_FIELD(sys_flags);
+    }
 }
 
 bool settings_get_mca_enabled(void) {
@@ -517,6 +546,8 @@ void settings_set_tap_switches_card(bool enabled) {
 int settings_get_usb_mode(bool current) {
     if (current && temp_usb_mode == USB_MODE_MASS)
         return USB_MODE_MASS;
+    if (current && settings_get_mode(true) == MODE_DEVLINK)
+        return USB_MODE_DEVLINK;
     return settings_get_mca_enabled() ? USB_MODE_MCA : USB_MODE_UART;
 }
 
@@ -535,23 +566,25 @@ void settings_set_usb_mode(int mode) {
 
 void settings_set_mode(int mode) {
     if (mode == MODE_TEMP_PS1) {
-        tempmode = MODE_TEMP_PS1;
-        return;
-    } else if (mode != MODE_PS1 && mode != MODE_PS2) {
-        return;
-    }
-    else if ((tempmode == MODE_TEMP_PS1) && (mode == MODE_PS2)) {
-        tempmode = MODE_PS2;
+        if (settings_get_mode(false) == MODE_PS2)
+            tempmode = MODE_TEMP_PS1;
         return;
     }
+    if (mode != MODE_PS1 && mode != MODE_PS2 && mode != MODE_DEVLINK)
+        return;
 
-    if (mode != settings_get_mode(true)) {
-        /* clear old mode, then set what was passed in */
-        settings.sys_flags &= ~SETTINGS_SYS_FLAGS_PS2_MODE;
-        settings.sys_flags |= mode;
-        SETTINGS_UPDATE_FIELD(sys_flags);
-        tempmode = settings.sys_flags & SETTINGS_SYS_FLAGS_PS2_MODE;
+    tempmode = mode;
+    if (mode == settings_get_mode(false))
+        return;
+
+    if (mode == MODE_DEVLINK) {
+        settings.sys_flags |= SETTINGS_SYS_FLAGS_DEVLINK;
+    } else {
+        settings.sys_flags &= ~SETTINGS_SYS_FLAGS_BOOT_MODE;
+        if (mode == MODE_PS2)
+            settings.sys_flags |= SETTINGS_SYS_FLAGS_PS2_MODE;
     }
+    SETTINGS_UPDATE_FIELD(sys_flags);
 }
 
 bool settings_get_ps1_autoboot(void) {

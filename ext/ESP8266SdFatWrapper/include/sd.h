@@ -65,6 +65,8 @@ typedef struct sd_cid_t {
 } sd_cid_t;
 
 void sd_init(void);
+void sd_init_optional(void);
+bool sd_is_initialized(void);
 bool sd_unmount(void);
 bool sd_remount(void);
 bool sd_sync_device(void);

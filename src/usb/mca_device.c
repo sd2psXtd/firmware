@@ -1,6 +1,7 @@
 #include "mca_device.h"
 
 #include "device/usbd.h"
+#include "devlink/cdc.h"
 #include "device/usbd_pvt.h"
 #include "bsp/board.h"
 #include "config.h"
@@ -63,12 +64,19 @@ bool mca_device_profile_is_mca(void) {
 }
 
 static void usb_session_stop(void) {
-    if (!profile_mca) {
+    bool stdio_profile = !profile_mca && session_usb_mode != USB_MODE_DEVLINK;
+    if (session_usb_mode == USB_MODE_DEVLINK)
+        devlink_cdc_stop();
+    if (stdio_profile) {
         stdio_set_driver_enabled(&stdio_usb, false);
         sleep_ms(PICO_STDIO_USB_DEINIT_DELAY_MS);
     }
     tud_disconnect();
     tud_deinit(0);
+#if PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK
+    if (stdio_profile)
+        stdio_usb_deinit();
+#endif
     mca_protocol_reset();
 }
 
@@ -97,7 +105,7 @@ void usb_session_start(void) {
     if (tud_inited())
         return;
     tusb_init();
-    if (!profile_mca) {
+    if (!profile_mca && session_usb_mode != USB_MODE_DEVLINK) {
         stdio_usb_init();
 #if DEBUG_USB_UART
         static bool startup_waited;
@@ -290,6 +298,6 @@ usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count) {
 
 void tud_cdc_line_coding_cb(uint8_t interface_number, cdc_line_coding_t const *coding) {
     (void)interface_number;
-    if (coding->bit_rate == 1200)
+    if (session_usb_mode != USB_MODE_DEVLINK && coding->bit_rate == 1200)
         rom_reset_usb_boot_extra(-1, 0, false);
 }

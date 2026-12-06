@@ -47,6 +47,13 @@ add_executable(${TARGET_NAME}
     src/main.c
     src/ps2.c
     src/ps1.c
+    src/devlink/mode.c
+    src/devlink/cdc.c
+    src/devlink/sio.c
+    src/devlink/bridge.c
+    src/devlink/protocol/frame.c
+    src/devlink/protocol/link.c
+    src/devlink/protocol/usb.c
 
     src/game_db/game_db.c
     src/wear_leveling/wear_leveling.c
@@ -69,7 +76,13 @@ target_compile_definitions(
 target_include_directories(${TARGET_NAME} PUBLIC
     ext/fnv
     src/usb
+    src/devlink/protocol
 )
+
+configure_file(src/devlink/sio.pio ${CMAKE_CURRENT_BINARY_DIR}/devlink/sio.pio)
+pico_generate_pio_header(${TARGET_NAME} ${CMAKE_CURRENT_BINARY_DIR}/devlink/sio.pio)
+set_source_files_properties(src/devlink/sio.c PROPERTIES COMPILE_DEFINITIONS
+    "PIN_PSX_ACK=${PIN_PSX_ACK};PIN_PSX_SEL=${PIN_PSX_SEL};PIN_PSX_CLK=${PIN_PSX_CLK};PIN_PSX_CMD=${PIN_PSX_CMD};PIN_PSX_DAT=${PIN_PSX_DAT}")
 
 target_link_libraries(${TARGET_NAME}
     PRIVATE

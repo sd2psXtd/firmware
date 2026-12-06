@@ -26,7 +26,7 @@ static SdFat sd;
 static File files[NUM_FILES + 1];
 static bool initialized = false;
 
-extern "C" void sd_init() {
+static void initialize_sd(bool required) {
     if (!initialized) {
         SD_PERIPH.setRX(SD_MISO);
         SD_PERIPH.setTX(SD_MOSI);
@@ -53,6 +53,8 @@ extern "C" void sd_init() {
             DPRINTF("failed to read CID\n");
         }*/
         if (ret != 1) {
+            if (!required)
+                return;
             char text[128];
             cid_t cid;
             memset(&cid, 0, sizeof(cid));
@@ -77,6 +79,10 @@ extern "C" void sd_init() {
         initialized = true;
     }
 }
+
+extern "C" void sd_init(void) { initialize_sd(true); }
+extern "C" void sd_init_optional(void) { initialize_sd(false); }
+extern "C" bool sd_is_initialized(void) { return initialized; }
 
 /* Exclusive block access, as used by FlipperMCE MMCE SD mode. Core 0 only. */
 extern "C" bool sd_sync_device(void) {
@@ -119,6 +125,8 @@ void sdCsWrite(SdCsPin_t pin, bool level) {
 static bool sd_append_mode[NUM_FILES];
 
 extern "C" int sd_open(const char *path, int oflag) {
+    if (!initialized)
+        return -1;
     size_t fd;
 
     if (!sd_exists(path) && (oflag & O_CREAT) == 0) {
@@ -226,6 +234,8 @@ extern "C" int sd_mkdir(const char *path) {
 }
 
 extern "C" int sd_exists(const char *path) {
+    if (!initialized)
+        return 0;
     return sd.exists(path);
 }
 

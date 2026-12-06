@@ -26,6 +26,7 @@ wear_leveling_status_t wear_leveling_write(uint32_t address, const void *value, 
     settings_writes++;
     return WEAR_LEVELING_SUCCESS;
 }
+bool sd_is_initialized(void) { return true; }
 int sd_exists(const char *path) { (void)path; return 1; }
 int sd_mkdir(const char *path) { (void)path; return 0; }
 int sd_open(const char *path, int flags) { (void)path; (void)flags; return 1; }
@@ -128,6 +129,23 @@ int main(void) {
         settings_init();
         assert(settings_get_usb_mode(true) == mode);
     }
+
+    settings_set_usb_mode(USB_MODE_MCA);
+    settings_set_mode(MODE_DEVLINK);
+    assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK);
+    assert(settings_get_usb_mode(false) == USB_MODE_MCA);
+    assert(!settings_get_devlink_ps2());
+    settings_set_devlink_ps2(true);
+    settings_init();
+    assert(settings_get_mode(true) == MODE_DEVLINK && settings_get_devlink_ps2());
+    settings_set_mode(MODE_TEMP_PS1);
+    assert(settings_get_mode(true) == MODE_DEVLINK);
+    settings_set_usb_mode(USB_MODE_MASS);
+    assert(settings_get_usb_mode(true) == USB_MODE_MASS);
+    settings_set_usb_mode(settings_get_usb_mode(false));
+    assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK);
+    settings_set_mode(MODE_PS2);
+    assert(settings_get_mode(false) == MODE_PS2 && settings_get_usb_mode(true) == USB_MODE_MCA);
 
     puts("mode reset regression passed");
     return 0;

@@ -18,7 +18,7 @@
 static lv_obj_t *scr_menu, *menu, *main_page;
 static lv_obj_t *lbl_ps1_autoboot, *lbl_ps1_game_id, *lbl_ps1_controllercombo,
     *lbl_ps2_autoboot, *lbl_ps2_cardsize, *lbl_ps2_variant, *lbl_ps2_game_id,
-    *contrast_lbl, *lbl_mode, *lbl_scrn_flip, *lbl_usb_mode, *lbl_tap_action;
+    *contrast_lbl, *lbl_mode, *lbl_scrn_flip, *lbl_usb_mode, *lbl_tap_action, *lbl_devlink_bus;
 
 /* Display timers ("Auto off", "Dim after"): delays in seconds, 0 = off. */
 typedef struct {
@@ -77,7 +77,7 @@ typedef struct {
     void (*build)(lv_obj_t *page);
 } option_menu_t;
 
-static option_menu_t mode_menu, usb_mode_menu, variant_menu, auto_off_menu, dim_menu, contrast_menu, cardsize_menu;
+static option_menu_t mode_menu, devlink_bus_menu, usb_mode_menu, variant_menu, auto_off_menu, dim_menu, contrast_menu, cardsize_menu;
 #ifdef DEBUG_USB_UART
 static option_menu_t vcomh_menu;
 #endif
@@ -231,10 +231,16 @@ static void update_cardsize_summary(void) {
 }
 
 static const char *mode_summary(void) {
-    return settings_get_mode(false) == MODE_PS1 ? "PS1" : "PS2";
+    switch (settings_get_mode(false)) {
+        case MODE_DEVLINK: return "DevLink";
+        case MODE_PS2: return "PS2";
+        default: return "PS1";
+    }
 }
 
 static const char *usb_mode_summary(void) {
+    if (settings_get_mode(true) == MODE_DEVLINK)
+        return "DevLink";
     return settings_get_mca_enabled() ? "PS3" : "Normal";
 }
 
@@ -407,7 +413,15 @@ static void evt_switch_mode(lv_event_t *event) {
     if (mode != settings_get_mode(false)) {
         gui_menu_select_mode(mode);
         lv_label_set_text(lbl_mode, mode_summary());
+        gui_menu_refresh_usb();
     }
+    ui_menu_go_back(menu);
+}
+
+static void evt_devlink_bus(lv_event_t *event) {
+    settings_set_devlink_ps2((intptr_t)event->user_data != 0);
+    lv_label_set_text(lbl_devlink_bus, settings_get_devlink_ps2() ? "PS2" : "PS1");
+    gui_request_refresh();
     ui_menu_go_back(menu);
 }
 
@@ -468,13 +482,23 @@ static void build_mode(lv_obj_t *page) {
     int mode = settings_get_mode(false);
     create_choice(page, "PS1", mode == MODE_PS1, evt_switch_mode, MODE_PS1);
     create_choice(page, "PS2", mode == MODE_PS2, evt_switch_mode, MODE_PS2);
+    create_choice(page, "DevLink", mode == MODE_DEVLINK, evt_switch_mode, MODE_DEVLINK);
+}
+
+static void build_devlink_bus(lv_obj_t *page) {
+    bool ps2 = settings_get_devlink_ps2();
+    create_choice(page, "PS1", !ps2, evt_devlink_bus, false);
+    create_choice(page, "PS2", ps2, evt_devlink_bus, true);
 }
 
 static void build_usb_mode(lv_obj_t *page) {
-    bool mca = settings_get_mca_enabled();
-    create_choice(page, "Normal", !mca, evt_set_usb_mode, USB_MODE_UART);
-    create_choice(page, "PS3", mca, evt_set_usb_mode, USB_MODE_MCA);
-    create_choice(page, "Mass", false, evt_usb_storage, 0);
+    if (settings_get_mode(true) != MODE_DEVLINK) {
+        bool mca = settings_get_mca_enabled();
+        create_choice(page, "Normal", !mca, evt_set_usb_mode, USB_MODE_UART);
+        create_choice(page, "PS3", mca, evt_set_usb_mode, USB_MODE_MCA);
+    }
+    if (sd_is_initialized())
+        create_choice(page, "Mass", false, evt_usb_storage, 0);
 }
 
 static void build_variant(lv_obj_t *page) {
@@ -698,6 +722,9 @@ void gui_menu_create(lv_obj_t *screen) {
     {
         lbl_mode = create_value_row(main_page, "Boot Mode", mode_summary());
         link_option_page(lv_obj_get_parent(lbl_mode), &mode_menu, "Mode", build_mode);
+
+        lbl_devlink_bus = create_value_row(main_page, "DevLink Bus", settings_get_devlink_ps2() ? "PS2" : "PS1");
+        link_option_page(lv_obj_get_parent(lbl_devlink_bus), &devlink_bus_menu, "DevLink Bus", build_devlink_bus);
 
         lbl_usb_mode = create_value_row(main_page, "USB Mode", usb_mode_summary());
         link_option_page(lv_obj_get_parent(lbl_usb_mode), &usb_mode_menu, "USB Mode", build_usb_mode);

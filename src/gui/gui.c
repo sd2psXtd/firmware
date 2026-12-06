@@ -31,6 +31,7 @@
 #include "ps2/ps2_cardman.h"
 #include "splash.h"
 #include "settings.h"
+#include "sd.h"
 #include "gui_menu.h"
 #include "ui_theme_mono.h"
 #include "version/version.h"
@@ -501,7 +502,7 @@ static void evt_scr_main(lv_event_t *event) {
                         case INPUT_KEY_BACK: ps1_mmce_prev_idx(true); break;
                         case INPUT_KEY_ENTER: ps1_mmce_next_idx(true); break;
                     }
-                } else {
+                } else if (settings_get_mode(true) == MODE_PS2) {
                     switch (key) {
                         case INPUT_KEY_PREV: ps2_mmceman_prev_ch(true); break;
                         case INPUT_KEY_NEXT: ps2_mmceman_next_ch(true); break;
@@ -529,11 +530,27 @@ static void evt_scr_menu(lv_event_t *event) {
     }
 }
 
+static bool devlink_ready, devlink_connected;
+static lv_obj_t *main_card_caption, *main_channel_caption;
+
+void gui_devlink_status(bool ready, bool connected) {
+    if (devlink_ready != ready || devlink_connected != connected) {
+        devlink_ready = ready;
+        devlink_connected = connected;
+        gui_request_refresh();
+    }
+}
+
 static void update_main_status(void) {
     if (!main_status)
         return;
 
     int mode = settings_get_mode(true);
+    if (mode == MODE_DEVLINK) {
+        lv_label_set_text_static(main_capacity, "DevLink");
+        lv_label_set_text_static(main_status, settings_get_devlink_ps2() ? ICON_PS2 : ICON_PS1);
+        return;
+    }
     const char *console = ICON_PS1;
     if (mode == MODE_PS2) {
         switch (settings_get_ps2_variant()) {
@@ -566,7 +583,7 @@ static void update_main_status(void) {
 void gui_menu_select_mode(uint8_t mode) {
     settings_set_mode(mode);
     gui_request_refresh();
-    if (mode == MODE_PS2) {
+    if (mode == MODE_PS2 && sd_is_initialized()) {
         keystore_init();
         update_main_status();
     }
@@ -612,8 +629,8 @@ static void create_main_screen(void) {
     const int panel_height = 28, heading_y = 3, value_y = 14;
     lv_obj_t *card = ui_panel(scr_main, 1, MAIN_HEADER_HEIGHT, 85, panel_height);
     lv_obj_t *channel = ui_panel(scr_main, 88, MAIN_HEADER_HEIGHT, 39, panel_height);
-    ui_panel_label(card, heading_y, "Card");
-    ui_panel_label(channel, heading_y, "Chan");
+    main_card_caption = ui_panel_label(card, heading_y, "Card");
+    main_channel_caption = ui_panel_label(channel, heading_y, "Chan");
 
     lv_anim_init(&main_scroll_animation);
     lv_anim_set_delay(&main_scroll_animation, 1000);
@@ -918,8 +935,29 @@ void gui_task(void) {
     }
 
     if (ui_state == UI_STATE_MAIN) {
+        int mode = settings_get_mode(true);
+        if (refresh_gui) {
+            lv_label_set_text_static(main_card_caption, mode == MODE_DEVLINK ? "Link" : "Card");
+            lv_label_set_text_static(main_channel_caption, mode == MODE_DEVLINK ? "Bus" : "Chan");
+            if (mode == MODE_DEVLINK) {
+                lv_obj_add_flag(main_left_hint, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(main_right_hint, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_clear_flag(main_left_hint, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_clear_flag(main_right_hint, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
 
-        if (settings_get_mode(true) == MODE_PS1) {
+        if (mode == MODE_DEVLINK) {
+            if (refresh_gui) {
+                update_main_status();
+                lv_label_set_text_static(scr_main_idx_lbl, devlink_connected ? "Connected" :
+                                         devlink_ready ? "Waiting" : "Bus error");
+                lv_label_set_text_static(scr_main_channel_lbl, settings_get_devlink_ps2() ? "PS2" : "PS1");
+                lv_label_set_text_static(src_main_title_lbl, "USB CDC");
+                refresh_gui = false;
+            }
+        } else if (mode == MODE_PS1) {
             static int displayed_card_idx = -1;
             static int displayed_card_channel = -1;
             static ps1_cardman_state_t cardman_state = PS1_CM_STATE_NORMAL;
@@ -969,7 +1007,7 @@ void gui_task(void) {
             }
 
             refresh_gui = false;
-        } else if (settings_get_mode(true) == MODE_PS2){
+        } else if (mode == MODE_PS2) {
             static int displayed_card_idx = -1;
             static int displayed_card_channel = -1;
             static ps2_cardman_state_t cardman_state = PS2_CM_STATE_NORMAL;
@@ -1020,6 +1058,7 @@ void gui_task(void) {
         }
     }
     if (splash_game_image_available
+        && settings_get_mode(true) != MODE_DEVLINK
         && (ui_state == UI_STATE_MAIN)
         && (time_us_64() - time_screen > GUI_SCREEN_IMAGE_TIMEOUT_US)) {
             ui_state = UI_STATE_GAME_IMG;

@@ -130,7 +130,7 @@ bool ps2_task(void) {
         keystore_confirm();
     }
 
-    if (((MODE_PS1 == settings_get_mode(true))
+    if (((MODE_PS2 != settings_get_mode(true))
             || ps2_variant != settings_get_ps2_variant()
             || USB_MODE_MASS == settings_get_usb_mode(true))
         && (ps2_cardman_is_idle())

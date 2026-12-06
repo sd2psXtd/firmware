@@ -1,0 +1,73 @@
+#include "mode.h"
+
+#include <stdatomic.h>
+
+#include "bridge.h"
+#include "cdc.h"
+#include "pico/multicore.h"
+#include "pico/platform.h"
+#include "settings.h"
+#include "sio.h"
+
+#if WITH_GUI
+#include "gui.h"
+#include "input.h"
+#include "oled.h"
+#endif
+
+static bool ps2_bus;
+static atomic_bool stop_requested, running, finished;
+
+static void devlink_core1(void) {
+    multicore_lockout_victim_init();
+    if (devlink_sio_init(ps2_bus)) {
+        atomic_store_explicit(&running, true, memory_order_release);
+        uint8_t reply[DL_FRAME_SIZE], request[DL_FRAME_SIZE];
+        while (!atomic_load_explicit(&stop_requested, memory_order_relaxed)) {
+            dl_bridge_sio_prepare(reply);
+            if (devlink_sio_exchange(reply, request, &stop_requested))
+                dl_bridge_sio_complete(reply, request);
+        }
+        devlink_sio_deinit();
+        atomic_store_explicit(&running, false, memory_order_release);
+    }
+    multicore_lockout_victim_deinit();
+    atomic_store_explicit(&finished, true, memory_order_release);
+    for (;;)
+        tight_loop_contents();
+}
+
+void devlink_mode_init(void) {
+    ps2_bus = settings_get_devlink_ps2();
+    dl_bridge_init();
+    devlink_cdc_init();
+    atomic_init(&stop_requested, false);
+    atomic_init(&running, false);
+    atomic_init(&finished, false);
+#if WITH_GUI
+    gui_init();
+    gui_request_refresh();
+#endif
+    multicore_launch_core1(devlink_core1);
+}
+
+bool devlink_mode_task(void) {
+    devlink_cdc_task();
+#if WITH_GUI
+    gui_devlink_status(atomic_load_explicit(&running, memory_order_acquire),
+                       (dl_bridge_usb_state() & 1u) != 0);
+    input_task();
+    gui_task();
+    oled_task();
+#endif
+    return settings_get_mode(true) == MODE_DEVLINK &&
+           settings_get_usb_mode(true) == USB_MODE_DEVLINK &&
+           ps2_bus == settings_get_devlink_ps2();
+}
+
+void devlink_mode_deinit(void) {
+    atomic_store_explicit(&stop_requested, true, memory_order_release);
+    while (!atomic_load_explicit(&finished, memory_order_acquire))
+        tight_loop_contents();
+    multicore_reset_core1();
+}

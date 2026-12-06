@@ -20,8 +20,16 @@ int main(void) {
             assert(enabled_sms == claimed);
             card_deselected(PIN_PSX_SEL, GPIO_IRQ_EDGE_FALL);
             assert(ps1_card_active);
+            assert(mock_y[ack_generator.sm] == PS1_ACK_DELAY_STOCK);
+            mock_pc[ack_generator.sm] = ack_generator.offset + 2;
+            ps1_card_backend_pio.mmce_fast_ack();
+            assert(mock_y[ack_generator.sm] == PS1_ACK_DELAY_STOCK);
+            mock_pc[ack_generator.sm] = ack_generator.offset + 1;
+            ps1_card_backend_pio.mmce_fast_ack();
+            assert(mock_y[ack_generator.sm] == PS1_ACK_DELAY_FAST);
             card_deselected(PIN_PSX_SEL, GPIO_IRQ_EDGE_RISE);
             assert(!ps1_card_active && ps1_mc_reset);
+            assert(mock_y[ack_generator.sm] == PS1_ACK_DELAY_STOCK);
             released_sms = 0;
             ps1_card_active = true;
             ps1_card_backend_pio.shutdown();
