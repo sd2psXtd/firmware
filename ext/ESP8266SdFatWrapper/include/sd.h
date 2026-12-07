@@ -75,6 +75,7 @@ int sd_close(int fd);
 void sd_flush(int fd);
 int sd_read(int fd, void *buf, size_t count);
 int sd_write(int fd, void *buf, size_t count);
+int sd_write_isolated(int fd, void *buf);
 int sd_seek(int fd, int32_t offset, int whence);
 uint32_t sd_tell(int fd);
 int sd_getStat(int fd, sd_file_stat_t* const sd_stat);
