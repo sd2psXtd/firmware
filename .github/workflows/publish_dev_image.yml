@@ -8,8 +8,18 @@ permissions:
   packages: write
 
 jobs:
-  publish:
-    runs-on: ubuntu-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+
+    runs-on: ${{ matrix.runner }}
+
     steps:
       - uses: actions/checkout@v4
 
@@ -18,11 +28,35 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_OWNER: ${{ github.repository_owner }}
           REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          image="ghcr.io/${GHCR_OWNER,,}/sd2psxtd-dev:latest"
+          image="ghcr.io/${GHCR_OWNER,,}/sd2psxtd-dev"
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_OWNER" --password-stdin
+
           docker build -f .github/Dockerfile.ci \
             --label "org.opencontainers.image.source=$REPOSITORY_URL" \
-            -t "$image" .
-          docker push "$image"
+            -t "$image:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${ARCH}" .
+
+          docker push "$image:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${ARCH}"
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Publish multi-architecture manifest
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GHCR_OWNER,,}/sd2psxtd-dev"
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_OWNER" --password-stdin
+
+          docker buildx imagetools create \
+            -t "$image:latest" \
+            "$image:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-amd64" \
+            "$image:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-arm64"
+
+          docker buildx imagetools inspect "$image:latest"
