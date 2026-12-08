@@ -538,8 +538,7 @@ static void execute_command(const serial_input_cmd_data_t* cmd_data) {
                                          : cmd_data->idx == 1;
             printf("Set Mode: DevLink (%s bus). USB re-enumerates with a second serial port for DevLink data.\n",
                    ps2 ? "PS2" : "PS1");
-            settings_set_devlink_ps2(ps2);
-            settings_set_mode(MODE_DEVLINK);
+            settings_set_devlink_mode(ps2);
             #if WITH_GUI
             gui_request_refresh();
             #endif

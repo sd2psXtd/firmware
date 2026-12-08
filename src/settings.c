@@ -514,6 +514,17 @@ bool settings_get_devlink_ps2(void) {
     return (settings.sys_flags & SETTINGS_SYS_FLAGS_DEVLINK_PS2) != 0;
 }
 
+/* DevLink Mode on the given bus with a single settings write. */
+void settings_set_devlink_mode(bool ps2) {
+    uint8_t flags = settings.sys_flags | SETTINGS_SYS_FLAGS_DEVLINK;
+    flags = ps2 ? (flags | SETTINGS_SYS_FLAGS_DEVLINK_PS2) : (flags & ~SETTINGS_SYS_FLAGS_DEVLINK_PS2);
+    tempmode = MODE_DEVLINK;
+    if (flags != settings.sys_flags) {
+        settings.sys_flags = flags;
+        SETTINGS_UPDATE_FIELD(sys_flags);
+    }
+}
+
 void settings_set_devlink_ps2(bool ps2) {
     if (ps2 != settings_get_devlink_ps2()) {
         settings.sys_flags ^= SETTINGS_SYS_FLAGS_DEVLINK_PS2;

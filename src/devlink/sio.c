@@ -217,14 +217,16 @@ static void __time_critical_func(send)(uint8_t byte) {
     pio_sm_put(bus, (uint)dat.sm, ps2_bus ? byte : (uint8_t)~byte);
 }
 
-/* While probing, the ACK latch can only pull low. DAT stays high impedance
-   until both bytes of the standard retail probe have arrived. */
+/* Standard retail probe 0x81 0x11: answers FF FF 2b 55 like a card. The
+   dat machine pulls ACK low when it takes a byte, which acknowledges the
+   byte before it, so 0x2b is queued only after 0x11 has arrived: the SIO2
+   then cannot clock byte 2 before the reply is ready. */
 static bool __time_critical_func(probe)(uint32_t start, const atomic_bool *stop) {
     uint8_t command;
-    gpio_set_oeover(PIN_PSX_ACK, GPIO_OVERRIDE_HIGH);
+    enable_ps2_outputs();
+    send(0xff);
     if (!receive(&command, start, stop) || command != 0x11 || deselected())
         return false;
-    enable_ps2_outputs();
     send(0x2b);
     send(0x55);
     return receive(&command, start, stop) && receive(&command, start, stop);
