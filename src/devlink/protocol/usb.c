@@ -5,7 +5,7 @@
 static bool valid_record(uint8_t kind, const uint8_t *payload, size_t length)
 {
     if (kind == DL_USB_LINK) {
-        return length == 1 && payload[0] <= 1;
+        return length == DL_USB_LINK_SIZE && payload[0] <= 1;
     }
     return kind == DL_USB_DATA && length != 0 && length <= DL_PAYLOAD_SIZE;
 }

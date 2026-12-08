@@ -71,6 +71,7 @@ add_executable(${TARGET_NAME}
 target_compile_definitions(
     ${TARGET_NAME} PUBLIC
     PICO_XOSC_STARTUP_DELAY_MULTIPLIER=64
+    DL_LINK_SLOTS=4
 )
 
 target_include_directories(${TARGET_NAME} PUBLIC

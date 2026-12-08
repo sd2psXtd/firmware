@@ -9,6 +9,7 @@
 #include "sio.pio.h"
 
 enum { SELECT_WAIT_US = 500, TRANSACTION_US = 25000, PROBE_LEASE_US = 25000 };
+#define DL_ACK_CLKDIV 24 /* dl_ack_ps1: 0.1 us per cycle at 240 MHz */
 
 struct machine {
     int sm;
@@ -135,7 +136,7 @@ static void configure_dat(void) {
 static void configure_ack(void) {
     pio_sm_config config = dl_ack_ps1_program_get_default_config((uint)ack.offset);
     sm_config_set_set_pins(&config, PIN_PSX_ACK, 1);
-    sm_config_set_clkdiv_int_frac(&config, 96, 0);
+    sm_config_set_clkdiv_int_frac(&config, DL_ACK_CLKDIV, 0);
     pio_sm_init(bus, (uint)ack.sm, (uint)ack.offset, &config);
     pio_sm_set_pins_with_mask(bus, (uint)ack.sm, 0, 1u << PIN_PSX_ACK);
     pio_sm_set_consecutive_pindirs(bus, (uint)ack.sm, PIN_PSX_ACK, 1, false);
@@ -241,19 +242,19 @@ static bool __time_critical_func(end_of_frame)(uint32_t start, const atomic_bool
     return pio_sm_is_rx_fifo_empty(bus, (uint)cmd.sm);
 }
 
-bool __time_critical_func(devlink_sio_exchange)(const uint8_t reply[DL_FRAME_SIZE],
-                                               uint8_t request[DL_FRAME_SIZE],
-                                               const atomic_bool *stop) {
+size_t __time_critical_func(devlink_sio_exchange)(const uint8_t *reply, size_t reply_length,
+                                                 uint8_t request[DL_FRAME_MAX],
+                                                 const atomic_bool *stop) {
     uint32_t start = time_us_32();
     if (ps2_confirmed && start - ps2_probe_at >= PROBE_LEASE_US)
         ps2_confirmed = false;
     while (!armed && !arm_if_idle()) {
         if (!waiting(stop, start, SELECT_WAIT_US))
-            return false;
+            return 0;
     }
     while (gpio_get(PIN_PSX_SEL) && !sel_ended()) {
         if (!waiting(stop, start, SELECT_WAIT_US))
-            return false;
+            return 0;
     }
     /* A short completed assertion may have started and ended before polling
        SEL; discard it along with any partial RX bytes. */
@@ -261,13 +262,13 @@ bool __time_critical_func(devlink_sio_exchange)(const uint8_t reply[DL_FRAME_SIZ
         ps2_confirmed = false;
         reset();
         (void)arm_if_idle();
-        return false;
+        return 0;
     }
 
     start = time_us_32();
     bool permit = !ps2_bus || (ps2_confirmed && start - ps2_probe_at < PROBE_LEASE_US);
     ps2_confirmed = false;
-    bool complete = false;
+    size_t complete = 0;
     if (receive(request, start, stop)) {
         if (ps2_bus && request[0] == 0x81 && !deselected()) {
             if (probe(start, stop) && end_of_frame(start, stop)) {
@@ -277,17 +278,31 @@ bool __time_critical_func(devlink_sio_exchange)(const uint8_t reply[DL_FRAME_SIZ
         } else if (request[0] == DL_SIO_ID && permit && !deselected()) {
             if (ps2_bus)
                 enable_ps2_outputs();
+            /* PS2 clocks a full DL_FRAME_MAX. PS1 clocks the longer of both
+               frames; the console's length is known after DL_LENGTH_KNOWN
+               bytes. Each byte handed to dl_dat_ps1 ACKs the previous one,
+               so stopping at `length` leaves the last byte without ACK. */
+            size_t length = ps2_bus ? DL_FRAME_MAX : reply_length;
+            bool known = ps2_bus;
             size_t tx = 1, rx = 1;
-            while (rx < DL_FRAME_SIZE && waiting(stop, start, TRANSACTION_US)) {
-                if (!deselected() && tx < DL_FRAME_SIZE && !pio_sm_is_tx_fifo_full(bus, (uint)dat.sm))
-                    send(reply[tx++]);
+            while (rx < length && waiting(stop, start, TRANSACTION_US)) {
+                if (!known && rx >= DL_LENGTH_KNOWN) {
+                    length = dl_exchange_length(reply_length, request, rx);
+                    known = true;
+                }
+                if (!deselected() && tx < length && (known || tx < reply_length) &&
+                    !pio_sm_is_tx_fifo_full(bus, (uint)dat.sm)) {
+                    send(tx < reply_length ? reply[tx] : 0);
+                    ++tx;
+                }
                 if (!pio_sm_is_rx_fifo_empty(bus, (uint)cmd.sm)) {
                     request[rx++] = (uint8_t)(pio_sm_get(bus, (uint)cmd.sm) >> 24);
                 } else if (deselected()) {
                     break;
                 }
             }
-            complete = tx == DL_FRAME_SIZE && rx == DL_FRAME_SIZE && end_of_frame(start, stop);
+            if (tx == length && rx == length && end_of_frame(start, stop))
+                complete = length;
         }
     }
     reset();

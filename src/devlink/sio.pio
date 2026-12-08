@@ -25,11 +25,15 @@ ps1_bit:
     jmp x-- ps1_bit
 .wrap
 
+; One request (irq 4, raised by dl_dat_ps1 when it takes the next byte) = one
+; /ACK pulse. At DL_ACK_CLKDIV (0.1 us per cycle) /ACK falls 0.5 us after the
+; request and stays low for 2.4 us: the fast ACK of PS1 MMCE clients. Nothing
+; addressed by the BIOS answers 0x8D, so DevLink always uses it.
 .program dl_ack_ps1
     set pindirs, 0
 .wrap_target
-    wait 1 irq 4 [7]
-    set pindirs, 1 [5]
+    wait 1 irq 4 [4]
+    set pindirs, 1 [23]
     set pindirs, 0
 .wrap
 

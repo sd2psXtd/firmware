@@ -1,53 +1,131 @@
 #undef NDEBUG
 #include "bridge.h"
-#include "devlink/frame.h"
+#include "devlink/link.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
-static void exchange(dl_frame *frame)
+static dl_link console;
+
+/* One PS1 exchange between the console link and the bridge. */
+static void exchange(void)
 {
-    uint8_t out[DL_FRAME_SIZE], in[DL_FRAME_SIZE];
-    dl_bridge_sio_prepare(out);
-    assert(dl_frame_encode(frame, DL_SIO_ID, in));
-    dl_bridge_sio_complete(out, in);
+    uint8_t reply[DL_FRAME_MAX] = {0}, request[DL_FRAME_MAX] = {0};
+    size_t reply_length = dl_bridge_sio_prepare(reply);
+    size_t request_length = dl_link_prepare(&console, request);
+    assert(reply_length && request_length);
+    size_t length = reply_length > request_length ? reply_length : request_length;
+    dl_bridge_sio_complete(reply, request, length);
+    (void)dl_link_complete(&console, request, reply, length);
 }
-static void flush(void) { uint8_t out[DL_FRAME_SIZE]; dl_bridge_sio_prepare(out); }
+
+static bool take(dl_usb_record *record, uint8_t kind)
+{
+    if (!dl_bridge_usb_take(record))
+        return false;
+    assert(record->kind == kind);
+    return true;
+}
+
+static uint32_t link_session(const dl_usb_record *record)
+{
+    uint32_t session = 0;
+    for (unsigned i = 0; i < 4; ++i)
+        session |= (uint32_t)record->payload[1 + i] << (8 * i);
+    return session;
+}
+
 int main(void)
 {
-    dl_frame frame = {.type = DL_HELLO, .session = 1, .flags = DL_RX_READY};
-    dl_usb_record r = {.kind = DL_USB_DATA, .length = 1, .payload = {42}}, out;
-    uint32_t first;
-    dl_bridge_init(); assert(!(dl_bridge_usb_state() & 1));
-    dl_bridge_usb_connected(true); assert(!(dl_bridge_usb_state() & 1));
-    exchange(&frame); first = dl_bridge_usb_state(); assert(first & 1);
-    for (unsigned i = 0; i < 4; ++i) assert(dl_bridge_usb_submit(first, &r));
-    assert(!dl_bridge_usb_submit(first, &r));
-    frame.type = DL_DATA; frame.length = 1;
-    for (unsigned i = 0; i < 5; ++i) {
-        frame.sequence = i; frame.payload[0] = i;
-        exchange(&frame);
+    dl_usb_record record;
+    dl_bridge_init();
+    dl_link_init(&console, DL_INITIATOR);
+    assert(dl_link_start(&console, 1));
+
+    /* The console links without a host. */
+    for (unsigned i = 0; i < 3; ++i)
+        exchange();
+    assert(console.active && dl_bridge_linked());
+    assert(take(&record, DL_USB_LINK) && record.payload[0] == 1 && link_session(&record) == 1);
+    assert(record.payload[5] == (uint8_t)DL_PAYLOAD_MAX);
+
+    /* Console output streams into the queue, one frame per exchange. */
+    uint8_t payload[DL_PAYLOAD_MAX];
+    unsigned sent = 0, exchanges = 0;
+    while (sent < 32 || console.tx_count) {
+        memset(payload, (int)sent, sizeof(payload));
+        if (sent < 32 && dl_link_queue(&console, payload, sizeof(payload)))
+            ++sent;
+        exchange();
+        ++exchanges;
+        assert(exchanges < 100);
     }
-    flush();
-    for (unsigned i = 0; i < 4; ++i) {
-        assert(dl_bridge_usb_take(first, &out)); assert(out.payload[0] == i);
+    for (unsigned i = 0; i < 32; ++i) {
+        assert(take(&record, DL_USB_DATA) && record.length == DL_PAYLOAD_MAX);
+        assert(record.payload[0] == (uint8_t)i);
     }
-    assert(!dl_bridge_usb_take(first, &out));
-    flush(); assert(dl_bridge_usb_take(first, &out) && out.payload[0] == 4);
-    {
-        uint32_t to_host, to_console;
-        dl_bridge_stats(&to_host, &to_console);
-        assert(to_host == 5 && to_console >= 1 && to_console <= 4);
+    assert(!dl_bridge_usb_take(&record));
+
+    /* A full queue closes the console's window instead of losing data:
+       32 queued + 4 in the adapter link + 4 waiting in the console. */
+    for (sent = 0; sent < 40; ) {
+        if (dl_link_queue(&console, payload, 10))
+            ++sent;
+        else
+            exchange();
+        assert(exchanges++ < 400);
     }
-    frame.type = DL_HELLO; frame.session = 2; frame.length = 0; frame.sequence = 0;
-    exchange(&frame); assert((dl_bridge_usb_state() & 1) && dl_bridge_usb_state() != first);
-    assert(!dl_bridge_usb_submit(first, &r));
-    assert(!dl_bridge_usb_take(first, &out));
-    assert(!dl_bridge_usb_take(dl_bridge_usb_state(), &out));
-    first = dl_bridge_usb_state();
-    dl_bridge_usb_connected(false); dl_bridge_usb_connected(true);
-    assert(!(dl_bridge_usb_state() & 1));
-    flush(); assert(!(dl_bridge_usb_state() & 1));
-    exchange(&frame); assert((dl_bridge_usb_state() & 1) && dl_bridge_usb_state() != first);
+    for (unsigned i = 0; i < 20; ++i)
+        exchange();
+    assert(console.tx_count > 0);
+    unsigned got = 0;
+    while (got < 40) {
+        while (take(&record, DL_USB_DATA))
+            ++got;
+        exchange();
+    }
+
+    /* Host input needs an open port and the current session. */
+    dl_usb_record input = {.kind = DL_USB_DATA, .length = 1, .payload = {42}};
+    assert(dl_bridge_usb_submit(1, &input)); /* port closed: dropped */
+    exchange();
+    exchange();
+    assert(!dl_link_take(&console, payload, sizeof(payload)));
+    dl_bridge_usb_connected(true);
+    assert(dl_bridge_usb_submit(1, &input));
+    exchange();
+    exchange();
+    assert(dl_link_take(&console, payload, sizeof(payload)) == 1 && payload[0] == 42);
+
+    /* A new console session: a LINK record, stale host input is dropped. */
+    assert(dl_link_start(&console, 2));
+    exchange();
+    exchange();
+    assert(take(&record, DL_USB_LINK) && record.payload[0] == 1 && link_session(&record) == 2);
+    assert(dl_bridge_usb_submit(1, &input));
+    exchange();
+    exchange();
+    assert(!dl_link_take(&console, payload, sizeof(payload)));
+    assert(dl_bridge_usb_submit(2, &input));
+    exchange();
+    exchange();
+    assert(dl_link_take(&console, payload, sizeof(payload)) == 1);
+
+    /* Reconnecting the host drops input queued for the previous connection. */
+    for (unsigned i = 0; i < 16; ++i)
+        assert(dl_bridge_usb_submit(2, &input));
+    assert(!dl_bridge_usb_submit(2, &input));
+    dl_bridge_usb_connected(false);
+    dl_bridge_usb_connected(true);
+    exchange();
+    exchange();
+    unsigned delivered = 0;
+    while (dl_link_take(&console, payload, sizeof(payload)))
+        ++delivered;
+    assert(delivered <= DL_LINK_SLOTS);
+
+    uint32_t to_host, to_console;
+    dl_bridge_stats(&to_host, &to_console);
+    assert(to_host == 32 * DL_PAYLOAD_MAX + 40 * 10);
     puts("DevLink bridge tests passed");
 }

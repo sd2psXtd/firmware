@@ -22,11 +22,12 @@ static void devlink_core1(void) {
     multicore_lockout_victim_init();
     if (devlink_sio_init(ps2_bus)) {
         atomic_store_explicit(&running, true, memory_order_release);
-        uint8_t reply[DL_FRAME_SIZE], request[DL_FRAME_SIZE];
+        uint8_t *reply = dl_bridge_reply_buffer(), *request = dl_bridge_request_buffer();
         while (!atomic_load_explicit(&stop_requested, memory_order_relaxed)) {
-            dl_bridge_sio_prepare(reply);
-            if (devlink_sio_exchange(reply, request, &stop_requested))
-                dl_bridge_sio_complete(reply, request);
+            size_t reply_length = dl_bridge_sio_prepare(reply);
+            size_t length = devlink_sio_exchange(reply, reply_length, request, &stop_requested);
+            if (length)
+                dl_bridge_sio_complete(reply, request, length);
         }
         devlink_sio_deinit();
         atomic_store_explicit(&running, false, memory_order_release);
@@ -57,7 +58,7 @@ bool devlink_mode_task(void) {
     uint32_t to_host, to_console;
     dl_bridge_stats(&to_host, &to_console);
     gui_devlink_status(atomic_load_explicit(&running, memory_order_acquire), devlink_cdc_port_open(),
-                       (dl_bridge_usb_state() & 1u) != 0, to_host, to_console);
+                       dl_bridge_linked(), to_host, to_console);
     input_task();
     gui_task();
     oled_task();
@@ -72,4 +73,5 @@ void devlink_mode_deinit(void) {
     while (!atomic_load_explicit(&finished, memory_order_acquire))
         tight_loop_contents();
     multicore_reset_core1();
+    dl_bridge_release();
 }

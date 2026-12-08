@@ -105,6 +105,20 @@ inline void psram_wait_for_dma() {
     dma_channel_wait_for_finish_blocking(PIO_SPI_DMA_RX_DATA_CHAN);
 }
 
+bool psram_wait_for_dma_timeout(uint32_t timeout_us) {
+    /* Also waits for the completion interrupt: it clears the driver's busy
+       flag, which the next transfer polls with interrupts disabled. */
+    uint32_t start = time_us_32();
+    while (dma_channel_is_busy(PIO_SPI_DMA_TX_CMD_CHAN) || dma_channel_is_busy(PIO_SPI_DMA_RX_CMD_CHAN) ||
+           dma_channel_is_busy(PIO_SPI_DMA_TX_DATA_CHAN) || dma_channel_is_busy(PIO_SPI_DMA_RX_DATA_CHAN) ||
+           pio_qspi_dma_active()) {
+        if (time_us_32() - start >= timeout_us)
+            return false;
+        tight_loop_contents();
+    }
+    return true;
+}
+
 static void psram_run_tests(void) {
     uint8_t buf_write[TEST_BLOCK_SIZE] = { 0 };
     uint8_t buf_read[TEST_BLOCK_SIZE] = { 0 };

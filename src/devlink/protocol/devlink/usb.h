@@ -3,8 +3,11 @@
 
 #include "devlink/frame.h"
 
+/* DATA: one application packet. LINK (adapter to host): u8 state (0 down,
+ * 1 up), u32 console session, u16 console receive limit; sent on every
+ * change of link state or session, and first after the host opens the port. */
 enum dl_usb_kind { DL_USB_DATA = 1, DL_USB_LINK = 2 };
-enum { DL_USB_RECORD_MAX = DL_PAYLOAD_SIZE + 9 };
+enum { DL_USB_LINK_SIZE = 7, DL_USB_RECORD_MAX = DL_PAYLOAD_SIZE + 9 };
 enum dl_usb_result { DL_USB_MORE, DL_USB_RECORD, DL_USB_INVALID };
 
 typedef struct {

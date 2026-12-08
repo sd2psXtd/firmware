@@ -1,5 +1,6 @@
 #undef NDEBUG
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "bridge.h"
@@ -12,7 +13,7 @@
 static int profile = USB_MODE_UART;
 static bool dtr;
 static unsigned cleared;
-static dl_usb_record received[8];
+static dl_usb_record received[256];
 static size_t received_count;
 static dl_usb_decoder host_decoder;
 static uint8_t input[DL_USB_RECORD_MAX];
@@ -62,21 +63,46 @@ uint32_t tud_cdc_n_write_flush(uint8_t interface) {
 }
 
 static void drain(void) {
-    for (unsigned i = 0; i < 2 * DL_USB_RECORD_MAX; ++i)
+    /* The write stub takes one byte per call. */
+    for (unsigned i = 0; i < 256 * DL_USB_RECORD_MAX; ++i)
         devlink_cdc_task();
 }
 
 static void exchange(dl_link *launcher) {
-    uint8_t out[DL_FRAME_SIZE], in[DL_FRAME_SIZE];
-    dl_bridge_sio_prepare(in);
-    assert(dl_link_prepare(launcher, out));
-    dl_bridge_sio_complete(in, out);
-    (void)dl_link_complete(launcher, out, in);
+    uint8_t out[DL_FRAME_MAX] = {0}, in[DL_FRAME_MAX] = {0};
+    size_t in_length = dl_bridge_sio_prepare(in);
+    size_t out_length = dl_link_prepare(launcher, out);
+    size_t length = in_length > out_length ? in_length : out_length;
+    dl_bridge_sio_complete(in, out, length);
+    (void)dl_link_complete(launcher, out, in, length);
 }
 
-static void check_link(size_t index, bool up) {
+static void exchanges(dl_link *launcher, unsigned count) {
+    while (count--)
+        exchange(launcher);
+}
+
+static void check_link(size_t index, bool up, uint32_t session) {
     assert(received_count > index && received[index].kind == DL_USB_LINK);
-    assert(received[index].length == 1 && received[index].payload[0] == up);
+    assert(received[index].length == DL_USB_LINK_SIZE && received[index].payload[0] == up);
+    uint32_t value = 0;
+    for (unsigned i = 0; i < 4; ++i)
+        value |= (uint32_t)received[index].payload[1 + i] << (8 * i);
+    assert(value == session);
+}
+
+static void console_say(dl_link *launcher, uint8_t tag, size_t length) {
+    uint8_t data[DL_PAYLOAD_MAX];
+    memset(data, tag, sizeof(data));
+    while (!dl_link_queue(launcher, data, length))
+        exchange(launcher);
+    exchanges(launcher, 3);
+}
+
+static void host_send(uint8_t value) {
+    dl_usb_record request = {.kind = DL_USB_DATA, .length = 1, .payload = {value}};
+    input_length = dl_usb_encode(&request, input);
+    input_offset = 0;
 }
 
 int main(void) {
@@ -84,60 +110,69 @@ int main(void) {
     devlink_cdc_init();
     tud_cdc_line_state_cb(0, true, false);
     assert(cleared == 0); /* Ordinary console CDC does not touch DevLink. */
-
     profile = USB_MODE_DEVLINK;
     tud_cdc_line_state_cb(0, true, false);
     assert(cleared == 0); /* The command port stays separate in DevLink Mode. */
-    dtr = true;
-    tud_cdc_line_state_cb(1, true, false);
-    drain();
-    check_link(0, false);
 
-    dl_link launcher;
+    /* No host: the console links and talks; its output is kept. */
+    static dl_link launcher;
     dl_link_init(&launcher, DL_INITIATOR);
     assert(dl_link_start(&launcher, 21));
-    exchange(&launcher);
-    exchange(&launcher);
-    drain();
-    assert(launcher.active && received_count == 2);
-    check_link(1, true);
+    exchanges(&launcher, 3);
+    assert(launcher.active);
+    for (uint8_t i = 1; i <= 3; ++i) {
+        console_say(&launcher, i, 5);
+        drain();
+    }
+    assert(devlink_cdc_backlog() == 3);
 
-    dl_usb_record request = {.kind = DL_USB_DATA, .length = 1, .payload = {0x42}};
-    input_length = dl_usb_encode(&request, input);
-    input_offset = 0;
-    drain();
-    exchange(&launcher);
-    exchange(&launcher);
-    uint8_t data[DL_PAYLOAD_SIZE];
-    assert(dl_link_take(&launcher, data, sizeof(data)) == 1 && data[0] == 0x42);
-    assert(dl_link_queue(&launcher, data, 1));
-    exchange(&launcher);
-    exchange(&launcher);
-    drain();
-    assert(received_count == 3 && received[2].kind == DL_USB_DATA && received[2].payload[0] == 0x42);
-
-    /* A replacement HELLO retires this USB connection. Even if the new
-       console link is already ready, it needs a new USB connection. */
-    assert(dl_link_start(&launcher, 22));
-    exchange(&launcher);
-    exchange(&launcher);
-    input_offset = 0;
-    drain();
-    assert(received_count == 4);
-    check_link(3, false);
-    exchange(&launcher);
-    assert(dl_link_take(&launcher, data, sizeof(data)) == 0);
-
-    dtr = false;
-    tud_umount_cb();
+    /* A host connects: current link state, then the kept output. */
     dtr = true;
     tud_cdc_line_state_cb(1, true, false);
     drain();
-    check_link(4, false);
-    assert(dl_link_start(&launcher, 23));
-    exchange(&launcher);
-    exchange(&launcher);
+    assert(received_count == 4);
+    check_link(0, true, 21);
+    for (uint8_t i = 1; i <= 3; ++i)
+        assert(received[i].kind == DL_USB_DATA && received[i].payload[0] == i);
+    assert(devlink_cdc_backlog() == 0);
+
+    /* Request and response. */
+    host_send(0x42);
     drain();
-    assert(launcher.active && received_count == 6);
-    check_link(5, true);
+    exchanges(&launcher, 3);
+    uint8_t data[DL_PAYLOAD_MAX];
+    assert(dl_link_take(&launcher, data, sizeof(data)) == 1 && data[0] == 0x42);
+    console_say(&launcher, 0x43, 1);
+    drain();
+    assert(received_count == 5 && received[4].payload[0] == 0x43);
+
+    /* A new console session keeps the connection: LINK, then traffic. */
+    assert(dl_link_start(&launcher, 22));
+    exchanges(&launcher, 3);
+    drain();
+    assert(received_count == 6);
+    check_link(5, true, 22);
+    host_send(0x44);
+    drain();
+    exchanges(&launcher, 3);
+    assert(dl_link_take(&launcher, data, sizeof(data)) == 1 && data[0] == 0x44);
+
+    /* Disconnect: output piles up beyond the backlog; the oldest go. */
+    dtr = false;
+    tud_umount_cb();
+    received_count = 0;
+    for (unsigned i = 0; i < 200; ++i) {
+        console_say(&launcher, (uint8_t)i, DL_PAYLOAD_MAX);
+        drain();
+    }
+    assert(devlink_cdc_backlog() <= 32); /* RAM backlog: 32 packets */
+    dtr = true;
+    tud_cdc_line_state_cb(1, true, false);
+    drain();
+    check_link(0, true, 22);
+    size_t kept = received_count - 1;
+    assert(kept == 32);
+    for (size_t i = 0; i < kept; ++i)
+        assert(received[1 + i].payload[0] == (uint8_t)(200 - kept + i));
+    puts("DevLink CDC tests passed");
 }

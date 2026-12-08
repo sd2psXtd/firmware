@@ -132,7 +132,7 @@ int main() {
         usb_session_prepare();
         int usb_mode = usb_session_get_mode();
 #if WITH_PSRAM
-        if (!psram_ready && usb_mode != USB_MODE_DEVLINK && usb_mode != USB_MODE_MASS) {
+        if (!psram_ready && usb_mode != USB_MODE_MASS) {
             psram_init();
             psram_ready = true;
         }

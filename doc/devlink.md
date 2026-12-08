@@ -27,7 +27,10 @@ DevLinkBus=PS1
 The mode and bus are persisted in the existing flash settings, so DevLink
 survives a reboot or power cycle until it is left. A device
 with DevLink already saved can boot it without a mounted SD card. The bridge
-uses RP2040 RAM and leaves PSRAM initialization to the normal modes. Choosing a new
+borrows the card image buffer, which DevLink does not otherwise use (`bigmem`
+on PSRAM builds, `cache` otherwise; `src/devlink/shared.h`), for its queues,
+link state and frame buffers (24 KB) and clears it when the mode ends.
+PSRAM, when fitted, is initialized for the output backlog. Choosing a new
 mode or DevLink bus stops the bridge, releases its PIO state machines, and
 re-enumerates USB.
 
@@ -52,14 +55,22 @@ The GUI shows a DevLink screen: data port state (Port closed, Port open,
 Linked), the console bus, bytes to the PC and to the console with activity
 indicators, and a status line.
 
-DTR opens a bridge connection. The firmware sends a link status record and
-accepts application records once the console has negotiated a valid session.
-USB disconnect clears the session and invalidates queued traffic. If the
-console session changes while USB is open, the firmware sends link-down and
-retires the connection until the host reopens it. Core 0 owns CDC and Core 1
-owns console polling. The queues hold four records in each direction and the
-SIO link has one receive slot. Backpressure leaves a pending receive in its
-slot until the USB queue has capacity.
+DTR opens a bridge connection. The firmware first sends a link status record,
+then the backlog, then live records, and a new link status record whenever the
+link state or console session changes; the port stays open across session
+changes. Host records are tagged with the USB connection and console session
+they were sent in and dropped if either has changed before they reach the
+console. Core 0 owns CDC and Core 1 owns console polling. The queues hold 32
+records to USB and 16 to the console; the SIO link keeps a window of four
+frames in flight. Backpressure leaves received frames unacknowledged until
+the USB queue has capacity.
+
+Console records that arrive while no host has the port open go to the backlog:
+32768 slots of 256 bytes in PSRAM (8 MB), or 32 records in RAM without PSRAM;
+the oldest is dropped when full. Each slot is written and read with one DMA
+and a 2 ms timeout; on a PSRAM failure the backlog is disabled rather than
+stalling Core 0. Records still in the USB buffer when the host closes the port
+are lost.
 
 The C frame, link and USB codecs in `src/devlink/protocol` are a snapshot of
 the corresponding files in the accompanying PSX DevLink project. Update both
@@ -67,9 +78,11 @@ copies together when changing the draft wire contract.
 
 ## Direct PS1 and retail PS2 ports
 
-Selection `0x8D` and the 128-byte exchange are provisional. DevLink uses its
-own PIO state machines and reuses the clock and ACK sequences of this
-firmware's standard PS1 and PS2 PIO programs. The console initiates every
+Selection `0x8D` is provisional. Frames are 21–256 bytes; on PS1 both sides
+know the exchange length (the longer frame) after 15 bytes and the adapter
+stops acknowledging after it, PS2 clocks 256 bytes. DevLink uses its own PIO
+state machines. On PS1 the ACK uses the fast PS1MMCE timing (clock divider
+24), so the console can calibrate SIO0 well above the 250 kHz card rate. The console initiates every
 poll. The adapter precomputes its reply, and Core 1 can capture the last RX
 byte before rearming on deselect. Timeout, short frames, and bad CRC do not
 commit received data.
@@ -92,9 +105,11 @@ The ordinary PS1, MCA and MSC host suites also cover profile and mode transition
 
 Before qualifying physical use, capture SEL, CLK, CMD, DAT and ACK on both
 direct slots. Verify PS1 open-drain behavior, PS2 pre-probe high impedance,
-lease expiry, response alignment, and deselection at byte 128. `set mode devlink` / `set mode devlink ps2` / `set mode ps1`, the two-port
+lease expiry, response alignment, and deselection after the exchange length. `set mode devlink` / `set mode devlink ps2` / `set mode ps1`, the two-port
 enumeration, the data port's link status record, `picotool reboot` in DevLink
-Mode and persistence across a reset were checked on hardware (2026-12-06).
+Mode and persistence across a reset were checked on hardware (2026-12-06). On
+a PS1 (2026-12-08): upload about 60 KiB/s, ping 3 ms, console TTY 48.7 KiB/s
+without loss, 1 MiB backlog delivered on connect.
 Exercise USB reconnect, both transport settings, and transitions back to
 standard card emulation and MCA/MSC. Confirm representative retail consoles
 and board variants before broadening compatibility claims. A cross-build
