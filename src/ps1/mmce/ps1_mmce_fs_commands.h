@@ -21,7 +21,7 @@ typedef enum {
     /* Resumes a staged command that answered BUSY in a previous transfer. */
     PS1_MMCE_FS_CMD_POLL = 0x0D,
     PS1_MMCE_FS_CMD_ABORT = 0x0E,
-    /* Disc image extension (ps1-mmce/doc/ps1-mmce-disc.md). */
+    /* Disc image commands, experimental (ps1-mmce/doc/ps1-mmce-disc.md). */
     PS1_MMCE_FS_CMD_OPEN_DISC = 0x10,
     PS1_MMCE_FS_CMD_GET_TOC = 0x11,
     PS1_MMCE_FS_CMD_READ_SECTORS = 0x12,

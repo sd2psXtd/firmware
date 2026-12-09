@@ -1,6 +1,6 @@
 #pragma once
 
-/* PS1 MMCE FS disc image extension (ps1-mmce/doc/ps1-mmce-disc.md): a
+/* PS1 MMCE FS disc image commands, experimental (ps1-mmce/doc/ps1-mmce-disc.md): a
    single-file image (ps1-mmce/doc/ps1-mmce-image.md) mounted for
    sector-addressed reads; CUE/BIN is not mounted. Core 0 owns
    mount/unmount and sector production; Core 1 reads the TOC only while no

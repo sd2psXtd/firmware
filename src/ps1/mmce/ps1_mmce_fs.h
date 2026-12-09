@@ -57,7 +57,7 @@ typedef enum {
     PS1_MMCE_FS_OP_OPEN_DIR = 0xB,
     PS1_MMCE_FS_OP_READ_DIR = 0xC,
     PS1_MMCE_FS_OP_CLOSE_DIR = 0xD,
-    /* Disc image extension (ps1-mmce/doc/ps1-mmce-disc.md). */
+    /* Disc image commands, experimental (ps1-mmce/doc/ps1-mmce-disc.md). */
     PS1_MMCE_FS_OP_OPEN_DISC = 0xE,
     PS1_MMCE_FS_OP_CLOSE_DISC = 0xF,
     PS1_MMCE_FS_OP_READ_SECTORS = 0x10,

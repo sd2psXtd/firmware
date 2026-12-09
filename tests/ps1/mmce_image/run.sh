@@ -26,11 +26,11 @@ cc -std=c11 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter 
    -o "$work/test"
 MMCE_TEST_ROOT="$work/" "$work/test"
 python3 -I "$tool" verify "$work/g.mmcd" > /dev/null
-python3 -I "$tool" get "$work/g.mmcd" PV2P "$work/pv2p.bin" > /dev/null
-python3 - "$work/pv2p.bin" <<'PY'
+python3 -I "$tool" get "$work/g.mmcd" XAPP "$work/xapp.bin" > /dev/null
+python3 - "$work/xapp.bin" <<'PY'
 import sys
 b = open(sys.argv[1], 'rb').read()
 d = bytes(((i * 13 + 5) & 0xff) for i in range(6000))
-assert len(b) == 6000 and b[:5000] == d[:5000] and b[5000:6000] == d[:1000], 'PV2P content'
+assert len(b) == 6000 and b[:5000] == d[:5000] and b[5000:6000] == d[:1000], 'XAPP content'
 PY
-echo "host tool agrees (verify, PV2P content)"
+echo "host tool agrees (verify, XAPP content)"

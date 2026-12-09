@@ -132,19 +132,19 @@ int main(void) {
     assert(close_op(PS1_MMCE_FS_OP_CLOSE_FILE, v) == 0);
 
     /* replace: invisible until CLOSE_FILE; written out of order. */
-    assert(open_blob(d, "PV2P", 0, &v) == PS1_MMCE_FS_RESULT_NOT_FOUND);
-    assert(open_blob(d, "PV2P", 3, &v) == PS1_MMCE_FS_RESULT_INVALID);
-    assert(open_blob(3, "PV2P", 0, &v) == PS1_MMCE_FS_RESULT_BAD_HANDLE);
-    assert(open_blob(d, "PV2P", 1, &v) == 0);
-    assert(open_blob(d, "PV2I", 1, &w) == PS1_MMCE_FS_RESULT_ACCESS);   /* one writing view */
+    assert(open_blob(d, "XAPP", 0, &v) == PS1_MMCE_FS_RESULT_NOT_FOUND);
+    assert(open_blob(d, "XAPP", 3, &v) == PS1_MMCE_FS_RESULT_INVALID);
+    assert(open_blob(3, "XAPP", 0, &v) == PS1_MMCE_FS_RESULT_BAD_HANDLE);
+    assert(open_blob(d, "XAPP", 1, &v) == 0);
+    assert(open_blob(d, "XAPI", 1, &w) == PS1_MMCE_FS_RESULT_ACCESS);   /* one writing view */
     assert(seek(v, 4000, 0, &pos) == 0 && pos == 4000);
     assert(write_bytes(v, data + 4000, 2000) == 0);
     assert(seek(v, 0, 0, &pos) == 0);
     assert(write_bytes(v, data, 4000) == 0);
     assert(seek(v, 0, 2, &pos) == 0 && pos == 6000);
-    assert(open_blob(d, "PV2P", 0, &w) == PS1_MMCE_FS_RESULT_NOT_FOUND);
+    assert(open_blob(d, "XAPP", 0, &w) == PS1_MMCE_FS_RESULT_NOT_FOUND);
     assert(close_op(PS1_MMCE_FS_OP_CLOSE_FILE, v) == 0);
-    assert(open_blob(d, "PV2P", 0, &v) == 0);
+    assert(open_blob(d, "XAPP", 0, &v) == 0);
     got = read_stream(PS1_MMCE_FS_OP_READ, v, 0, 4096, 0, buf, &r);
     assert(r == 0 && got == 4096 && !memcmp(buf, data, 4096));
     got = read_stream(PS1_MMCE_FS_OP_READ, v, 0, 4096, 0, buf, &r);
@@ -153,7 +153,7 @@ int main(void) {
     assert(r_write == PS1_MMCE_FS_RESULT_ACCESS);   /* read view */
 
     /* update in place: fixed size; the read view sees it. */
-    assert(open_blob(d, "PV2P", 2, &w) == 0);
+    assert(open_blob(d, "XAPP", 2, &w) == 0);
     assert(seek(w, 5000, 0, &pos) == 0);
     assert(write_bytes(w, data, 1000) == 0);
     assert(write_bytes(w, data, 1) != 0);   /* past the end */
@@ -171,13 +171,13 @@ int main(void) {
     assert(seek(d, 0, 0, &pos) == PS1_MMCE_FS_RESULT_BAD_HANDLE);
 
     /* CLOSE_DISC ends the views; an uncommitted replace is discarded. */
-    assert(open_blob(d, "PV2I", 1, &w) == 0);
+    assert(open_blob(d, "XAPI", 1, &w) == 0);
     assert(write_bytes(w, data, 100) == 0);
     assert(close_op(PS1_MMCE_FS_OP_CLOSE_DISC, d) == 0);
     assert(seek(v, 0, 0, &pos) == PS1_MMCE_FS_RESULT_BAD_HANDLE);
     assert(sd_test_open_files == 0);
     assert(open_disc("g.mmcd", &d) == 0);
-    assert(open_blob(d, "PV2I", 0, &w) == PS1_MMCE_FS_RESULT_NOT_FOUND);
+    assert(open_blob(d, "XAPI", 0, &w) == PS1_MMCE_FS_RESULT_NOT_FOUND);
     assert(close_op(PS1_MMCE_FS_OP_CLOSE_DISC, d) == 0);
     assert(sd_test_open_files == 0);
     puts("mmce image tests passed");

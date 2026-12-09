@@ -364,7 +364,7 @@ static void fs_close_file(void) {
     fs_close_delivered_handle(FS_HANDLE_FILE);
 }
 
-/* ---- Disc image extension ---- */
+/* ---- Disc image commands (experimental) ---- */
 
 static void fs_publish_read_buffer(uint8_t head, uint16_t bytes_read, bool full_block);
 
