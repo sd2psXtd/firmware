@@ -21,7 +21,7 @@ with open(sys.argv[2], "w") as f:
 PY
 
 version="$(git -C "$root" describe --tags --abbrev=0 --exclude 'nightly*' 2>/dev/null || echo 1.0.0)"
-"$here/build.sh" "$here/sim.c" "$here/stubs.c" "$work/sim" -I"$work" -DSIM_VERSION="\"$version\""
+"$here/build.sh" "$here/sim.c" "$here/stubs.c" "$work/sim" -I"$work" -DSIM_VERSION="\"$version\"" -DWITH_DEVLINK=1
 "$work/sim" "$work" > /dev/null
 python3 -I "$here/pgm2png.py" 4 "$work"/*.pgm
 cp "$work"/*.png "$out"/

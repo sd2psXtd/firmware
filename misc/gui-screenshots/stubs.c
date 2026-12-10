@@ -118,8 +118,10 @@ void splash_update_current(const char *f, const char *b, int c) { (void)f; (void
 void keystore_init(void) {}
 int keystore_deploy(void) { return sim.civ_result; }
 char *keystore_error(int rc) { (void)rc; return "civ.bin not\nfound"; }
+bool sd_is_initialized(void) { return true; }
 sd_cid_t sd_get_CID(void) {
     sd_cid_t cid = {0};
+    cid.always1 = 1;
     cid.mid = 0x0003;
     cid.oid[0] = 'S';
     cid.oid[1] = 'D';
