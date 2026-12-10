@@ -28,6 +28,14 @@ change in a 1.x release, including incompatibly. See the SDK documents
 `ps1-mmce-disc.md` and `ps1-mmce-image.md`. CUE/BIN sets are not mounted; the
 host tool in the SDK (`tools/mmce_disc.py`) packs them into an image.
 
+## Active memory card images
+
+The firmware leaves coordination of the active memory card image to the MMCE
+client. Switch away from the image before writing to it, truncating it, or
+renaming or removing it or its parent directories. The console can still write
+to the active image while an MMCE client reads it, so switch away before taking
+a consistent copy.
+
 ## Source
 
 Device handlers are in `src/ps1/mmce/ps1_mmce_fs_commands.c`; storage operations and
