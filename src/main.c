@@ -122,10 +122,7 @@ int main() {
     sd_init(settings_get_mode(true) != MODE_DEVLINK);
 
     while (1) {
-        // Only reload settings file if not in USB Mass mode
-        if (settings_get_usb_mode(true) != USB_MODE_MASS) {
-            settings_load_sd();
-        }
+        settings_prepare_session();
         usb_session_prepare();
         int usb_mode = usb_session_get_mode();
 #if WITH_PSRAM

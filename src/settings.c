@@ -76,6 +76,7 @@ static settings_t settings;
 static serialized_settings_t serialized_settings;
 static int tempmode;
 static int temp_usb_mode;
+static uint8_t mode_selected_without_sd;
 static const char settings_path[] = "/.sd2psx/settings.ini";
 
 static void settings_update_part(void *settings_ptr, uint32_t sz);
@@ -191,6 +192,10 @@ static void settings_deserialize(void) {
         serialized_settings = newSettings;
         ini_parse_sd_file(fd, parse_card_configuration, &newSettings);
         sd_close(fd);
+        /* A mode chosen before this card mounted takes precedence for this
+           boot. Import the rest of the INI without rewriting it on mount. */
+        newSettings.sys_flags = (newSettings.sys_flags & ~mode_selected_without_sd) |
+                                (settings.sys_flags & mode_selected_without_sd);
         if (memcmp(&newSettings, &serialized_settings, sizeof(serialized_settings))) {
             QPRINTF("Updating settings from ini\n");
             serialized_settings      = newSettings;
@@ -315,9 +320,11 @@ static void settings_reset(void) {
         fatal(ERR_SETTINGS, "failed to reset settings");
 }
 
-void settings_load_sd(void) {
-    // Guard: If SD is not initialized and device is in DevLink mode, do not attempt to load settings from SD card.
-    if (!sd_is_initialized() && settings_get_mode(true) == MODE_DEVLINK)
+void settings_prepare_session(void) {
+    int usb_mode = settings_get_usb_mode(true);
+    if (usb_mode != USB_MODE_DEVLINK && !sd_is_initialized())
+        sd_init(true);
+    if (usb_mode == USB_MODE_MASS || !sd_is_initialized())
         return;
     if (sd_exists(settings_path)) {
         settings_deserialize();
@@ -327,6 +334,7 @@ void settings_load_sd(void) {
 }
 
 void settings_init(void) {
+    mode_selected_without_sd = 0;
     QPRINTF("Settings - init\n");
     if (wear_leveling_init() == WEAR_LEVELING_FAILED) {
         QPRINTF("failed to init wear leveling, reset settings\n");
@@ -522,6 +530,8 @@ void settings_set_devlink_mode(bool ps2) {
     uint8_t flags = settings.sys_flags | SETTINGS_SYS_FLAGS_DEVLINK;
     flags = ps2 ? (flags | SETTINGS_SYS_FLAGS_DEVLINK_PS2) : (flags & ~SETTINGS_SYS_FLAGS_DEVLINK_PS2);
     tempmode = MODE_DEVLINK;
+    if (!sd_is_initialized())
+        mode_selected_without_sd |= SETTINGS_SYS_FLAGS_BOOT_MODE | SETTINGS_SYS_FLAGS_DEVLINK_PS2;
     if (flags != settings.sys_flags) {
         settings.sys_flags = flags;
         SETTINGS_UPDATE_FIELD(sys_flags);
@@ -588,6 +598,8 @@ void settings_set_mode(int mode) {
         return;
 
     tempmode = mode;
+    if (!sd_is_initialized())
+        mode_selected_without_sd |= SETTINGS_SYS_FLAGS_BOOT_MODE;
     if (mode == settings_get_mode(false))
         return;
 

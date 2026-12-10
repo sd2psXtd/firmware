@@ -38,7 +38,8 @@ def signed_div():
  q=int(a/b);u.reg_write(UC_ARM_REG_R1,(a-q*b)&0xffffffff);ret(q)
 put(['__wrap___aeabi_idiv'],signed_div)
 put(['oled_init','oled_is_powered_on'],lambda:ret(1))
-put(['oled_show','input_flip','splash_init','buffered_printf','oled_update_last_action_time'],lambda:ret())
+put(['oled_show','input_flip','splash_init','buffered_printf','oled_update_last_action_time',
+     'keystore_init'],lambda:ret())
 frame = bytearray(128 * 64)
 def write_pixels():
     x, y, width, height = (reg(i) for i in range(4))
@@ -57,11 +58,20 @@ def time_return():
 put(['time_us_64','get_absolute_time'],time_return)
 for n in syms:
  if n.startswith('settings_get_'):put([n],lambda:ret(0))
-for n in ('settings_get_usb_mode', 'settings_get_mca_enabled'):
+for n in ('settings_get_mode', 'settings_get_usb_mode', 'settings_get_mca_enabled'):
     hooks.pop(syms[n], None)
 put(['multicore_lockout_victim_is_initialized', 'wear_leveling_write', 'settings_serialize'], lambda:ret())
 put(['settings_get_ps2_cardsize'],lambda:ret(8))
-put(['sd_get_CID'],lambda:(u.mem_write(reg(0),bytes(16)),ret(reg(0))))
+sd_present = False
+put(['sd_is_initialized'], lambda: ret(sd_present))
+def read_cid():
+    cid = bytearray(16)
+    if sd_present:
+        cid[4:7] = b'\x1bAB'
+        cid[13:16] = bytes([6, 24, 1])
+    u.mem_write(reg(0), bytes(cid))
+    ret(reg(0))
+put(['sd_get_CID'], read_cid)
 put(['__wrap_memset','memset'],lambda:(u.mem_write(reg(0),bytes([reg(1)&255])*reg(2)),ret(reg(0))))
 put(['__wrap_memcpy','memcpy','__wrap___aeabi_memcpy'],lambda:(u.mem_write(reg(0),bytes(u.mem_read(reg(1),reg(2)))),ret(reg(0))))
 put(['__wrap___aeabi_uidiv','__aeabi_uidiv'],lambda:ret(reg(0)//reg(1)))
@@ -119,40 +129,73 @@ call('lv_tick_inc', 1000)
 call('lv_timer_handler')
 heap('Splash rendered')
 # Select through real LVGL event handlers, including reselecting PS3 MCA.
-menu_screen = struct.unpack('<I', u.mem_read(syms['scr_menu'], 4))[0]
-labels = {}
-def collect_labels(obj):
+def object_ptr(name):
+    return struct.unpack('<I', u.mem_read(syms[name], 4))[0]
+
+def label_text(name):
+    return cstr(call('lv_label_get_text', object_ptr(name)))
+
+def label_rows(obj):
     if call('lv_obj_check_type', obj, syms['lv_label_class']):
-        text = cstr(call('lv_label_get_text', obj))
-        labels.setdefault(text, []).append(call('lv_obj_get_parent', obj))
+        yield cstr(call('lv_label_get_text', obj)).lstrip('> '), call('lv_obj_get_parent', obj)
     count = call('lv_obj_get_child_cnt', obj)
     for index in range(count):
-        collect_labels(call('lv_obj_get_child', obj, index))
-collect_labels(menu_screen)
-usb_row = next(row for row in labels['USB Mode'] if call('lv_obj_get_child_cnt', row) == 2)
-uart_row = next(row for row in labels['Serial'] if call('lv_obj_get_child_cnt', row) == 1)
-mca_row = labels['PS3 MCA'][0]
-mass_row = labels['Mass'][0]
+        yield from label_rows(call('lv_obj_get_child', obj, index))
+
+click = 7  # LV_EVENT_CLICKED
+menu_screen = object_ptr('scr_menu')
+info_row = dict(label_rows(object_ptr('main_page')))['Info']
+usb_row = call('lv_obj_get_parent', object_ptr('lbl_usb_mode'))
+boot_row = call('lv_obj_get_parent', object_ptr('lbl_mode'))
 call('lv_disp_load_scr', menu_screen)
-for row, enabled in [(uart_row, False), (mca_row, True), (mca_row, True), (uart_row, False), (mca_row, True)]:
-    call('lv_event_send', usb_row, 7, 0)  # LV_EVENT_CLICKED
-    call('lv_event_send', row, 7, 0)
+call('lv_event_send', info_row, click, 0)
+assert label_text('lbl_sd_mid') == 'N/A'
+sd_present = True
+call('gui_menu_reset')
+call('lv_event_send', info_row, click, 0)
+assert label_text('lbl_sd_mid') == '001B'
+assert label_text('lbl_sd_oid') == '4142'
+assert label_text('lbl_sd_date') == '06/2024'
+
+# The Boot Mode value is saved mode, while USB Mode shows the current profile.
+call('gui_menu_reset')
+call('lv_event_send', boot_row, click, 0)
+call('lv_event_send', dict(label_rows(object_ptr('option_page')))['PS2'], click, 0)
+assert label_text('lbl_mode') == 'PS2'
+call('gui_menu_collect')
+call('settings_set_mode', 2)  # MODE_TEMP_PS1
+call('gui_request_refresh')
+assert call('settings_get_mode', 1) == 0 and label_text('lbl_mode') == 'PS2'
+for ps2_bus in (False, True):
+    call('settings_set_devlink_mode', ps2_bus)
+    call('gui_request_refresh')
+    assert label_text('lbl_mode') == label_text('lbl_usb_mode') == 'DevLink'
+call('settings_set_mode', 0)
+call('gui_init')   # A new session reuses the GUI.
+assert label_text('lbl_mode') == 'PS1' and label_text('lbl_usb_mode') == 'Normal'
+
+for name, enabled in [('Normal', False), ('PS3', True), ('PS3', True), ('Normal', False), ('PS3', True)]:
+    call('lv_event_send', usb_row, click, 0)
+    call('lv_event_send', dict(label_rows(object_ptr('option_page')))[name], click, 0)
     assert bool(call('settings_get_mca_enabled')) == enabled
     assert call('settings_get_usb_mode', 1) == enabled
-call('lv_event_send', usb_row, 7, 0)
-call('lv_event_send', mass_row, 7, 0)
+    assert label_text('lbl_usb_mode') == name
+    call('gui_menu_collect')
+call('lv_event_send', usb_row, click, 0)
+call('lv_event_send', dict(label_rows(object_ptr('option_page')))['Mass'], click, 0)
 assert call('settings_get_usb_mode', 1) == 2
 assert call('settings_get_usb_mode', 0) == 1
 assert call('settings_get_mca_enabled')
+assert label_text('lbl_usb_mode') == 'Mass'
 heap('USB icon rendered')
 assert call('lv_disp_get_scr_act', 0) == screen
 assert call('lv_img_get_src', widget) == source
-assert bytes(u.mem_read(syms['splash_img'], 1032)) != pixels
-usb_pixels = bytes(u.mem_read(syms['usb_splash_img'], 1032))
-assert bytes(u.mem_read(syms['splash_img'], 1032)) == usb_pixels
+usb_pixels = bytes(u.mem_read(syms['splash_img'], 1032))
+assert usb_pixels != pixels
 assert frame == bytes((p >> bit) & 1 for p in usb_pixels[8:] for bit in range(7, -1, -1))
 call('settings_set_usb_mode', call('settings_get_usb_mode', 0))
 call('gui_usb_storage', 0)
+assert label_text('lbl_usb_mode') == 'PS3'
 # Normal GUI refresh reloads the card image into the same buffer after remount.
 def read_card_image():
     u.mem_write(reg(0), pixels)
@@ -171,4 +214,4 @@ call('gui_usb_storage', 0)
 call('splash_update_current', 0, 0, 1)
 assert call('lv_img_get_src', widget) == source
 assert bytes(u.mem_read(syms['splash_img'], 1032)) == pixels
-print('GUI startup, USB menu selection, shared screen and image restoration passed')
+print('GUI startup, live mode labels, late SD info, USB selection and image restoration passed')

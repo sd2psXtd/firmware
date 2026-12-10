@@ -45,7 +45,8 @@ void sd_init(bool required) {
             char text[128];
             cid_t cid;
             memset(&cid, 0, sizeof(cid));
-            sd.card()->readCID(&cid);
+            if (sd.card())
+                sd.card()->readCID(&cid);
             snprintf(text, sizeof(text),
                 "MID: 0x%02X    OEM-ID: %.2s\nPID: %.5s    R: %d.%d\nSN: 0x%08X  Date: %02d/%04d",
                 cid.mid,
@@ -75,6 +76,8 @@ extern "C" bool sd_sync_device(void) {
 }
 
 extern "C" bool sd_unmount(void) {
+    if (!initialized)
+        return false;
     bool ok = true;
     for (size_t fd = 0; fd <= NUM_FILES; ++fd) {
         if (files[fd].isOpen()) {
@@ -84,10 +87,14 @@ extern "C" bool sd_unmount(void) {
     }
     if (!sd_sync_device() || !ok) return false;
     sd.end();
+    initialized = false;
     return true;
 }
 
-extern "C" bool sd_remount(void) { return sd.volumeBegin(); }
+extern "C" bool sd_remount(void) {
+    initialized = sd.volumeBegin();
+    return initialized;
+}
 extern "C" uint32_t sd_sector_count(void) { return sd.card()->sectorCount(); }
 extern "C" bool sd_read_sector(uint32_t sector, uint8_t *dst) {
     while (sd.card()->isBusy()) tight_loop_contents();
@@ -384,9 +391,9 @@ extern "C" int sd_seek64(int fd, int64_t offset, int whence) {
 
 extern "C" sd_cid_t sd_get_CID(void) {
     cid_t cid;
-    sd_cid_t out_cid;
+    sd_cid_t out_cid = {};
 
-    if (sd.card()->readCID(&cid)) {
+    if (initialized && sd.card() && sd.card()->readCID(&cid)) {
         out_cid.psn = cid.psn;
         out_cid.mid = cid.mid;
         memcpy(out_cid.oid, cid.oid, 2);
@@ -396,8 +403,6 @@ extern "C" sd_cid_t sd_get_CID(void) {
         out_cid.mdt_year_high = cid.mdt_year_high;
         out_cid.mdt_year_low = cid.mdt_year_low;
         out_cid.always1 = cid.always1;
-    } else {
-        memset(&out_cid, 0, sizeof(sd_cid_t));
     }
     return out_cid;
 }

@@ -10,13 +10,21 @@
 #include "settings.h"
 #include "wear_leveling/wear_leveling.h"
 #include "sd.h"
+#include "ini.h"
 
 static uint8_t saved_settings[24];
 static bool mca_profile;
 static unsigned default_card_switches;
 static unsigned settings_writes;
+static bool sd_mounted = true, sd_inserted = true;
+static unsigned sd_mount_attempts, sd_fatal_count, ini_reads, ini_writes;
+static const char *ini_mode = "DevLink";
 
-void fatal(int error, const char *format, ...) { (void)error; (void)format; }
+void fatal(int error, const char *format, ...) {
+    (void)error;
+    (void)format;
+    ++sd_fatal_count;
+}
 int multicore_lockout_victim_is_initialized(unsigned int core) { (void)core; return 0; }
 void multicore_lockout_start_blocking(void) {}
 void multicore_lockout_end_blocking(void) {}
@@ -26,12 +34,33 @@ wear_leveling_status_t wear_leveling_write(uint32_t address, const void *value, 
     settings_writes++;
     return WEAR_LEVELING_SUCCESS;
 }
-bool sd_is_initialized(void) { return true; }
-int sd_exists(const char *path) { (void)path; return 1; }
+bool sd_is_initialized(void) { return sd_mounted; }
+void sd_init(bool required) {
+    assert(required && !sd_mounted);
+    ++sd_mount_attempts;
+    sd_mounted = sd_inserted;
+    if (!sd_mounted)
+        fatal(0, "missing SD");
+}
+int sd_exists(const char *path) { (void)path; assert(sd_mounted); return 1; }
 int sd_mkdir(const char *path) { (void)path; return 0; }
 int sd_open(const char *path, int flags) { (void)path; (void)flags; return 1; }
 int sd_close(int fd) { (void)fd; return 0; }
-int sd_write(int fd, void *value, size_t length) { (void)fd; (void)value; return (int)length; }
+int sd_write(int fd, void *value, size_t length) {
+    (void)fd;
+    (void)value;
+    assert(sd_mounted);
+    ++ini_writes;
+    return (int)length;
+}
+int ini_parse_sd_file(int fd, ini_handler handler, void *user) {
+    (void)fd;
+    assert(sd_mounted);
+    ++ini_reads;
+    handler(user, "General", "Mode", ini_mode);
+    handler(user, "PS2", "MaxChannels", "12");
+    return 0;
+}
 
 /* settings_init reads the same persisted structure used by settings.c. */
 wear_leveling_status_t wear_leveling_init(void) { return WEAR_LEVELING_SUCCESS; }
@@ -90,6 +119,41 @@ static void reset_with_profile(bool mca) {
     ps1_mmce_task();
 }
 
+static void check_late_mount(int mode) {
+    load_persistent_mode(MODE_DEVLINK);
+    sd_mount_attempts = sd_fatal_count = ini_reads = ini_writes = 0;
+    sd_mounted = sd_inserted = false;
+    settings_prepare_session();
+    assert(sd_mount_attempts == 0 && ini_reads == 0);
+
+    if (mode == USB_MODE_MASS)
+        settings_set_usb_mode(USB_MODE_MASS);
+    else
+        settings_set_mode(mode);
+    settings_prepare_session();
+    assert(sd_mount_attempts == 1 && sd_fatal_count == 1 && ini_reads == 0);
+
+    sd_inserted = true;
+    settings_prepare_session();
+    assert(sd_mount_attempts == 2 && sd_mounted);
+    if (mode == USB_MODE_MASS) {
+        assert(settings_get_usb_mode(true) == USB_MODE_MASS && ini_reads == 0);
+        settings_set_usb_mode(settings_get_usb_mode(false));
+        settings_prepare_session();
+        assert(settings_get_mode(true) == MODE_DEVLINK);
+    } else {
+        settings_prepare_session();
+        assert(settings_get_mode(true) == mode && ini_reads == 2);
+    }
+    assert(settings_get_ps2_maxchannels() == 12);
+    assert(sd_mount_attempts == 2 && ini_writes == 0);
+
+    /* A regular cold boot still honors the INI's mode. */
+    settings_init();
+    settings_prepare_session();
+    assert(settings_get_mode(true) == MODE_DEVLINK && sd_mount_attempts == 2);
+}
+
 int main(void) {
     load_persistent_mode(MODE_PS2);
     settings_set_mode(MODE_TEMP_PS1);
@@ -146,6 +210,10 @@ int main(void) {
     assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK);
     settings_set_mode(MODE_PS2);
     assert(settings_get_mode(false) == MODE_PS2 && settings_get_usb_mode(true) == USB_MODE_MCA);
+
+    check_late_mount(MODE_PS1);
+    check_late_mount(MODE_PS2);
+    check_late_mount(USB_MODE_MASS);
 
     puts("mode reset regression passed");
     return 0;

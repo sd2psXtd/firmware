@@ -143,12 +143,31 @@ static lv_obj_t *create_value_row(lv_obj_t *page, const char *title, const char 
 
 /* Read-only row whose value may be long: the title keeps its width and the value
  * clips, scrolling while focused. */
-static void create_info_row(lv_obj_t *page, const char *title, const char *value) {
+static lv_obj_t *create_info_row(lv_obj_t *page, const char *title, const char *value) {
     lv_obj_t *cont = ui_menu_cont_create_nav(page);
     ui_label_create(cont, title);
     lv_obj_t *label = ui_label_create_grow(cont, value);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_RIGHT, 0);
     ui_make_scrollable(cont, label);
+    return label;
+}
+
+static lv_obj_t *lbl_sd_mid, *lbl_sd_oid, *lbl_sd_date;
+
+static void evt_sd_info(lv_event_t *event) {
+    (void)event;
+    sd_cid_t cid = sd_get_CID();
+    if (!cid.always1) {
+        lv_label_set_text_static(lbl_sd_mid, "N/A");
+        lv_label_set_text_static(lbl_sd_oid, "N/A");
+        lv_label_set_text_static(lbl_sd_date, "N/A");
+        return;
+    }
+
+    lv_label_set_text_fmt(lbl_sd_mid, "%04X", cid.mid);
+    lv_label_set_text_fmt(lbl_sd_oid, "%02X%02X", cid.oid[0], cid.oid[1]);
+    lv_label_set_text_fmt(lbl_sd_date, "%02d/%04d",
+                          cid.mdt_month, 2000 + ((cid.mdt_year_high << 4) | cid.mdt_year_low));
 }
 
 static const char *yes_no(bool value) {
@@ -239,9 +258,12 @@ static const char *mode_summary(void) {
 }
 
 static const char *usb_mode_summary(void) {
-    if (settings_get_mode(true) == MODE_DEVLINK)
-        return "DevLink";
-    return settings_get_mca_enabled() ? "PS3" : "Normal";
+    switch (settings_get_usb_mode(true)) {
+        case USB_MODE_MASS: return "Mass";
+        case USB_MODE_DEVLINK: return "DevLink";
+        case USB_MODE_MCA: return "PS3";
+        default: return "Normal";
+    }
 }
 
 static const char *variant_summary(void) {
@@ -410,11 +432,8 @@ static action_page_t splash_action = {splash_prompt, "Resetting...", splash_rese
 
 static void evt_switch_mode(lv_event_t *event) {
     uint8_t mode = (intptr_t)event->user_data;
-    if (mode != settings_get_mode(false)) {
+    if (mode != settings_get_mode(false))
         gui_menu_select_mode(mode);
-        lv_label_set_text(lbl_mode, mode_summary());
-        gui_menu_refresh_usb();
-    }
     ui_menu_go_back(menu);
 }
 
@@ -439,9 +458,15 @@ static void evt_usb_storage(lv_event_t *event) {
     gui_menu_start_usb_storage();
 }
 
-void gui_menu_refresh_usb(void) {
-    if (lbl_usb_mode)
-        lv_label_set_text(lbl_usb_mode, usb_mode_summary());
+void gui_menu_refresh_modes(void) {
+    if (!lbl_mode || !lbl_usb_mode)
+        return;
+    const char *boot_mode = mode_summary();
+    const char *usb_mode = usb_mode_summary();
+    if (lv_label_get_text(lbl_mode) != boot_mode)
+        lv_label_set_text_static(lbl_mode, boot_mode);
+    if (lv_label_get_text(lbl_usb_mode) != usb_mode)
+        lv_label_set_text_static(lbl_usb_mode, usb_mode);
 }
 
 static void evt_set_display_timer(lv_event_t *event) {
@@ -684,9 +709,6 @@ void gui_menu_create(lv_obj_t *screen) {
     /* Info submenu */
     lv_obj_t *info_page = ui_menu_subpage_create(menu, "Info");
     {
-        sd_cid_t cid = sd_get_CID();
-        char text[32];
-
         create_info_row(info_page, "Version", sd2psx_version);
         create_info_row(info_page, "Commit", sd2psx_commit);
 #ifdef DEBUG_USB_UART
@@ -694,24 +716,18 @@ void gui_menu_create(lv_obj_t *screen) {
 #else
         create_info_row(info_page, "Debug", "No");
 #endif
-        snprintf(text, sizeof(text), "%04X", cid.mid);
-        create_info_row(info_page, "SD MID", text);
-
-        snprintf(text, sizeof(text), "%02X%02X", cid.oid[0], cid.oid[1]);
-        create_info_row(info_page, "SD OID", text);
-
-        snprintf(text, sizeof(text), "%02d/%04d",
-            cid.mdt_month, 2000 + ((cid.mdt_year_high << 4) | cid.mdt_year_low));
-        create_info_row(info_page, "SD Date", text);
+        lbl_sd_mid = create_info_row(info_page, "SD MID", "N/A");
+        lbl_sd_oid = create_info_row(info_page, "SD OID", "N/A");
+        lbl_sd_date = create_info_row(info_page, "SD Date", "N/A");
     }
 
     /* Main menu */
     main_page = ui_menu_subpage_create(menu, "Main Menu");
     {
-        lbl_mode = create_value_row(main_page, "Boot Mode", mode_summary());
+        lbl_mode = create_value_row(main_page, "Boot Mode", NULL);
         link_option_page(lv_obj_get_parent(lbl_mode), &mode_menu, "Mode", build_mode);
 
-        lbl_usb_mode = create_value_row(main_page, "USB Mode", usb_mode_summary());
+        lbl_usb_mode = create_value_row(main_page, "USB Mode", NULL);
         link_option_page(lv_obj_get_parent(lbl_usb_mode), &usb_mode_menu, "USB Mode", build_usb_mode);
 
         lbl_tap_action = create_value_row(main_page, "Tap action", tap_action_summary());
@@ -720,14 +736,17 @@ void gui_menu_create(lv_obj_t *screen) {
         create_link_row(main_page, "PS1 Settings", ps1_page);
         create_link_row(main_page, "PS2 Settings", ps2_page);
         create_link_row(main_page, "Display", display_page);
-        create_link_row(main_page, "Info", info_page);
+        lv_obj_t *info_link = create_link_row(main_page, "Info", info_page);
+        lv_obj_add_event_cb(info_link, evt_sd_info, LV_EVENT_CLICKED, NULL);
     }
 
+    gui_menu_refresh_modes();
     ui_menu_set_page(menu, main_page);
 }
 
 
 void gui_menu_reset(void) {
+    gui_menu_refresh_modes();
     ui_menu_set_page(menu, NULL);
     ui_menu_set_page(menu, main_page);
     lv_group_focus_obj(lv_obj_get_child(main_page, 0));

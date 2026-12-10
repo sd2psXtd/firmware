@@ -65,6 +65,7 @@ typedef struct sd_cid_t {
 } sd_cid_t;
 
 void sd_init(bool required);
+/* True when the filesystem is mounted and available to firmware. */
 bool sd_is_initialized(void);
 bool sd_unmount(void);
 bool sd_remount(void);
@@ -104,4 +105,5 @@ uint64_t sd_filesize64(int fd);
 int sd_seek64(int fd, int64_t offset, int whence);
 uint64_t sd_tell64(int fd);
 
+/* Returns a zeroed CID when no mounted card can supply it. */
 sd_cid_t sd_get_CID(void);

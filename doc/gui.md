@@ -53,7 +53,7 @@ Entries show their current value on the right. Entries that open another page wi
 | --- | --- |
 | <img src="images/gui/menu-boot-mode.png" width="256" alt="Boot Mode page"> | <img src="images/gui/menu-usb-mode.png" width="256" alt="USB Mode page"> |
 
-**Boot Mode** selects PS1 or PS2 mode. **USB Mode** selects how the device appears on USB: **Normal**, **PS3** or **Mass**, see [USB interfaces](usb.md).
+**Boot Mode** shows the saved console mode and lets you select PS1 or PS2. **USB Mode** shows the current USB profile, including when a serial command changes it. Select **Normal**, **PS3**, or **Mass** when available. See [USB interfaces](usb.md).
 
 ### Tap action
 
@@ -95,7 +95,7 @@ Hold the right button on **Tap action** to switch between **Chan** (tap to chang
 
 <img src="images/gui/menu-info.png" width="256" alt="Info page">
 
-Shows the firmware version and commit, whether it is a debug build, and the manufacturer ID, OEM ID and manufacturing date of the SD card.
+Shows the firmware version and commit, whether it is a debug build, and the manufacturer ID, OEM ID and manufacturing date of the SD card. The SD information is read when you open Info and shows `N/A` when unavailable.
 
 ## Updating the Screenshots
 

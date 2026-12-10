@@ -610,7 +610,6 @@ void gui_menu_start_usb_storage(void) {
 }
 
 void gui_mca_mode_changed(void) {
-    gui_menu_refresh_usb();
     update_main_status();
     gui_request_refresh();
 }
@@ -850,6 +849,7 @@ void gui_usb_storage(bool enabled) {
     if (usb_screen == enabled)
         return;
     usb_screen = enabled;
+    gui_menu_refresh_modes();
     input_flush();
     if (enabled) {
         remove_splash_version();
@@ -967,11 +967,13 @@ void gui_init(void) {
         ui_state = UI_STATE_SPLASH;
     } else {
         refresh_gui = true;
+        gui_menu_refresh_modes();
     }
 }
 
 void gui_request_refresh(void) {
     refresh_gui = true;
+    gui_menu_refresh_modes();
     oled_update_last_action_time();
 }
 
