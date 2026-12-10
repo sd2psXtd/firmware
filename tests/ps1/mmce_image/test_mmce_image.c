@@ -84,6 +84,26 @@ static uint32_t read_stream(int operation, uint8_t handle, int64_t offset, uint3
 }
 static uint8_t pattern(uint32_t sector, uint32_t i) { return (uint8_t)(sector * 7 + i); }
 
+static void check_interrupted_read(uint8_t handle) {
+    uint8_t before[16], after[16];
+    int result;
+    assert(seek(handle, 42, SEEK_SET, NULL) == PS1_MMCE_FS_RESULT_OK);
+    assert(read_stream(PS1_MMCE_FS_OP_READ, handle, 0, sizeof(before), 0,
+                       before, &result) == sizeof(before));
+    assert(result == PS1_MMCE_FS_RESULT_OK);
+
+    /* The worker completed, but the client lost the completion footer. */
+    ps1_mmce_fs_abort();
+    assert(!ps1_mmce_fs_is_ready());
+    ps1_mmce_fs_run();
+    assert(ps1_mmce_fs_is_ready());
+    assert(seek(handle, 42, SEEK_SET, NULL) == PS1_MMCE_FS_RESULT_OK);
+    assert(read_stream(PS1_MMCE_FS_OP_READ, handle, 0, sizeof(after), 0,
+                       after, &result) == sizeof(after));
+    assert(result == PS1_MMCE_FS_RESULT_OK && memcmp(before, after, sizeof(before)) == 0);
+    ps1_mmce_fs_finish_read();
+}
+
 static void check_switch_cleanup(void) {
     reset();
     strcpy(op->path[0], "g.mmcd");
@@ -166,6 +186,7 @@ int main(void) {
     /* SECT: raw bytes at byte offsets, read only. */
     assert(open_blob(d, "SECT", 1, &v) == PS1_MMCE_FS_RESULT_ACCESS);
     assert(open_blob(d, "SECT", 0, &v) == 0 && v == PS1_MMCE_FS_FIRST_VIEW);
+    check_interrupted_read(v);
     uint64_t pos = 0;
     assert(seek(v, 2352 * 5 + 17, 0, &pos) == 0 && pos == 2352 * 5 + 17);
     got = read_stream(PS1_MMCE_FS_OP_READ, v, 0, 3000, 0, buf, &r);

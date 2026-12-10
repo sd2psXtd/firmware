@@ -432,6 +432,8 @@ static void __time_critical_func(fs_cmd_close)(ps1_mmce_fs_command_t command, fs
 static void __time_critical_func(fs_send_read_footer)(void) {
     uint32_t count = fs_session.bytes_transferred;
     ps1_mmce_fs_result_t result = fs_session.read_result;
+    /* Retire the session before sending. If the footer is interrupted,
+       the client recovers with ABORT and a fresh read at a known offset. */
     fs_session_clear();
     fs_send_stream_footer(result, count);
     if (ps1_card_active) {
@@ -456,7 +458,6 @@ static void __time_critical_func(fs_send_block_header)(uint16_t block_length) {
     respondOrNextCmd((uint8_t)block_length);
 }
 
-/* Ends the block stream: the footer now, and again on POLL if it was cut. */
 static void __time_critical_func(fs_end_read_stream)(ps1_mmce_fs_result_t result) {
     fs_session.read_result = result;
     fs_session.stage = FS_STAGE_READ_FOOTER;
