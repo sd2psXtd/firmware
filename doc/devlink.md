@@ -73,8 +73,8 @@ the USB queue has capacity.
 Console records that arrive while no host has the port open go to the backlog:
 32768 slots of 256 bytes in PSRAM (8 MB), or 32 records in RAM without PSRAM;
 the oldest is dropped when full. Each slot is written and read with one DMA
-and a 2 ms timeout; on a PSRAM failure the backlog is disabled rather than
-stalling Core 0. Records still in the USB buffer when the host closes the port
+and a 2 ms timeout. If a PSRAM transfer stalls, it is aborted and the backlog
+continues in the 32 RAM slots; the DevLink screen then shows "PSRAM error". Records still in the USB buffer when the host closes the port
 are lost.
 
 The C frame, link and USB codecs in `src/devlink/protocol` are a snapshot of
@@ -110,11 +110,9 @@ The ordinary PS1, MCA and MSC host suites also cover profile and mode transition
 
 Before qualifying physical use, capture SEL, CLK, CMD, DAT and ACK on both
 direct slots. Verify PS1 open-drain behavior, PS2 pre-probe high impedance,
-lease expiry, response alignment, and deselection after the exchange length. `set mode devlink` / `set mode devlink ps2` / leaving DevLink, the two-port
-enumeration, the data port's link status record, `picotool reboot` in DevLink
-Mode and persistence across a reset were checked on hardware (2026-12-06). On
-a PS1 (2026-12-08): upload about 60 KiB/s, ping 3 ms, console TTY 48.7 KiB/s
-without loss, 1 MiB backlog delivered on connect.
+lease expiry, response alignment, and deselection after the exchange length.
+On a PS1, expect an upload of about 60 KiB/s, a ping of 3 ms and lossless
+console TTY output at about 48 KiB/s.
 Exercise USB reconnect, both transport settings, and transitions back to
 standard card emulation and MCA/MSC. Confirm representative retail consoles
 and board variants before broadening compatibility claims. A cross-build
