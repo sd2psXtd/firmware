@@ -108,7 +108,7 @@ jobs:
       run: |
           python3 -m venv /tmp/gui-venv
           /tmp/gui-venv/bin/pip install --quiet unicorn pyelftools
-          /tmp/gui-venv/bin/python tests/msc/test_gui_startup.py "build/${{ matrix.filename }}${{ matrix.ext == '.uf2' && '' || '-debug' }}.elf"
+          /tmp/gui-venv/bin/python tests/msc/test_gui_startup.py "build/${{ matrix.filename }}${{ matrix.ext == '-debug.uf2' && '-debug' || '' }}.elf"
 
     - name: Upload variants artifact
       uses: actions/upload-artifact@v4
