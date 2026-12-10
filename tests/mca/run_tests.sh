@@ -22,7 +22,7 @@ ${CC:-cc} $flags -DDEBUG_USB_UART -Itests/mca/stubs -Isrc/usb \
     -Isrc src/usb/mca_protocol.c src/usb/mca_bridge.c \
     tests/mca/test_protocol.c -o "$out/protocol_debug"
 ${CC:-cc} $flags -Itests/mca/stubs -Isrc -Isrc/usb -Isrc/ps1 -Isrc/ps2 src/usb/mca_bridge.c \
-    src/ps1/ps1_card_backend_mca.c src/ps2/ps2_card_backend_mca.c tests/mca/test_backends.c -o "$out/backends"
+    src/ps1/card_emu/ps1_card_backend_mca.c src/ps2/ps2_card_backend_mca.c tests/mca/test_backends.c -o "$out/backends"
 ${CC:-cc} $flags -Itests/mca/stubs -Isrc src/ps2/card_emu/ps2_card_backend.c \
     tests/mca/test_selector.c "$section_gc" -o "$out/selector"
 ${CC:-cc} $flags -Wno-unused-parameter \
@@ -33,7 +33,7 @@ ${CC:-cc} $flags -Wno-unused-parameter \
 ${CC:-cc} $flags -Wno-unused-parameter -Wno-unused-function -Wno-unused-variable \
     -Itests/mca/command_stubs -Itests/mca/stubs -Isrc/usb -Isrc -Isrc/ps1 -Isrc/ps2 \
     src/usb/mca_protocol.c src/usb/mca_bridge.c \
-    src/ps1/ps1_card_backend_mca.c src/ps1/card_emu/ps1_mc_data_interface.c src/bigmem.c \
+    src/ps1/card_emu/ps1_card_backend_mca.c src/ps1/card_emu/ps1_mc_data_interface.c src/bigmem.c \
     tests/mca/test_ps1_commands.c "$section_gc" -o "$out/ps1_commands"
 ${CC:-cc} $flags -Itests/mca/device_stubs -Itests/mca/stubs -Isrc -Isrc/usb \
     src/usb/mca_device.c src/usb/mca_protocol.c src/usb/mca_bridge.c \

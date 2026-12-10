@@ -2,7 +2,7 @@
 #include "mca_bridge.h"
 #include "mca_protocol.h"
 #include "ps1/card_emu/ps1_memory_card.c"
-#include "ps1/ps1_card_backend_mca.h"
+#include "ps1/card_emu/ps1_card_backend_mca.h"
 #include "ps1/card_emu/ps1_mc_data_interface.h"
 #include "bigmem.h"
 #include "ps1/ps1_dirty.h"

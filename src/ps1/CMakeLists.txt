@@ -2,6 +2,7 @@ add_library(ps1_card STATIC
             ${CMAKE_CURRENT_SOURCE_DIR}/card_emu/ps1_memory_card.c
             ${CMAKE_CURRENT_SOURCE_DIR}/card_emu/ps1_card_backend.c
             ${CMAKE_CURRENT_SOURCE_DIR}/card_emu/ps1_card_backend_pio.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/card_emu/ps1_card_backend_mca.c
             ${CMAKE_CURRENT_SOURCE_DIR}/card_emu/ps1_mc_data_interface.c
 
             ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce.c
@@ -9,7 +10,6 @@ add_library(ps1_card STATIC
             ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_disc.c
             ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_commands.c
 
-            ${CMAKE_CURRENT_SOURCE_DIR}/ps1_card_backend_mca.c
             ${CMAKE_CURRENT_SOURCE_DIR}/ps1_cardman.c
             ${CMAKE_CURRENT_SOURCE_DIR}/ps1_dirty.c
             ${CMAKE_CURRENT_SOURCE_DIR}/ps1_empty_card.c
