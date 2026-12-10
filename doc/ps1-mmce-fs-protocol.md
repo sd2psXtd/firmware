@@ -36,6 +36,14 @@ renaming or removing it or its parent directories. The console can still write
 to the active image while an MMCE client reads it, so switch away before taking
 a consistent copy.
 
+## Card switches
+
+A memory card or channel switch (buttons, controller combo, or the MMCE switch
+and game ID commands) keeps the client's open files, directories and mounted
+disc. A transfer in progress at the switch fails; an interrupted read rewinds
+to where it started, so the client can retry it. Leaving PS1 mode closes all
+handles.
+
 ## Source
 
 Device handlers are in `src/ps1/mmce/ps1_mmce_fs_commands.c`; storage operations and

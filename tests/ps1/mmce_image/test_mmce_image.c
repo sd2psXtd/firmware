@@ -105,6 +105,8 @@ static void check_interrupted_read(uint8_t handle) {
 }
 
 static void check_switch_cleanup(void) {
+    uint8_t disc = 0;
+    assert(open_disc("g.mmcd", &disc) == 0);
     reset();
     strcpy(op->path[0], "g.mmcd");
     assert(run(PS1_MMCE_FS_OP_OPEN_FILE) == PS1_MMCE_FS_RESULT_OK);
@@ -117,9 +119,19 @@ static void check_switch_cleanup(void) {
     ps1_mmce_fs_run();
     assert(op->bytes_read == PS1_MMCE_FS_BUFFER_COUNT * PS1_MMCE_FS_BLOCK_SIZE);
     assert(!ps1_mmce_fs_idle() && ps1_mmce_fs_can_switch_card());
+    int open_files = sd_test_open_files;
     ps1_mmce_fs_abort(); /* Core 1 exits without another POLL. */
+    /* A card switch keeps the client's file and disc; the read rewinds. */
+    ps1_mmce_fs_card_switch();
+    assert(ps1_mmce_fs_is_ready() && op->bytes_read == 0 && sd_test_open_files == open_files);
+    uint64_t position = 1;
+    assert(seek(handle, 0, SEEK_CUR, &position) == PS1_MMCE_FS_RESULT_OK && position == 0);
+    uint8_t a, b;
+    uint32_t lba;
+    assert(ps1_mmce_fs_disc_toc(0, &a, &b, &lba) == 0 && a == 1 && b == 2 && lba == 50);
+    /* Leaving PS1 mode closes everything. */
     ps1_mmce_fs_reset();
-    assert(ps1_mmce_fs_is_ready() && op->bytes_read == 0 && sd_test_open_files == 0);
+    assert(ps1_mmce_fs_is_ready() && sd_test_open_files == 0);
 
     strcpy(op->path[0], "accepted.bin");
     op->flags = 0x0A; /* read/write + create */

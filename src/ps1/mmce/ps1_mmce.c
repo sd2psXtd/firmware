@@ -99,7 +99,7 @@ void ps1_mmce_task(void) {
 
         ps1_memory_card_exit();
         ps1_mc_data_interface_flush();
-        ps1_mmce_fs_reset();
+        ps1_mmce_fs_card_switch();
         ps1_cardman_close();
 #ifdef WITH_GUI
         gui_do_ps1_card_switch();

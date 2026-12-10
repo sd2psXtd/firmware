@@ -148,7 +148,10 @@ bool ps1_mmce_fs_idle(void);
 bool ps1_mmce_fs_can_switch_card(void);
 void ps1_mmce_fs_init(void);
 void ps1_mmce_fs_run(void);
-/* Core 1 must have stopped publishing commands before reset. */
+/* Core 1 must have stopped publishing commands before either call. A card
+   switch keeps the client's open files and mounted disc; reset (leaving PS1
+   mode) closes them. Both drop work in flight and handles never delivered. */
+void ps1_mmce_fs_card_switch(void);
 void ps1_mmce_fs_reset(void);
 
 // Core 1

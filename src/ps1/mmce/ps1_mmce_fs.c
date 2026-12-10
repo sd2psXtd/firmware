@@ -1161,18 +1161,27 @@ void ps1_mmce_fs_init(void) {
     fs_initialized = true;
 }
 
-void ps1_mmce_fs_reset(void) {
-    /* A complete write block may have arrived between the switch check
-       and the worker's exit acknowledgement. Commit it before closing. */
+/* Ends the operation core 1 abandoned. A complete write block may have
+   arrived between the switch check and the worker's exit acknowledgement:
+   commit it. An interrupted read rewinds, as on an explicit abort. */
+static void fs_end_abandoned_operation(void) {
     if (atomic_load_explicit(&fs_operation, memory_order_acquire) == PS1_MMCE_FS_OP_WRITE &&
         fs_op_data.buffer_length[0] != 0U) {
         fs_write_file();
     }
-    fs_disc_stream_started = false;
+    fs_process_abort();
     fs_ra_setup();
-    fs_close_all_handles();
     memset((void*)&fs_op_data, 0, sizeof(fs_op_data));
     fs_reset_operation_state();
+}
+
+void ps1_mmce_fs_card_switch(void) {
+    fs_end_abandoned_operation();
+}
+
+void ps1_mmce_fs_reset(void) {
+    fs_end_abandoned_operation();
+    fs_close_all_handles();
 }
 
 // Core 1
