@@ -166,20 +166,25 @@ call('gui_menu_collect')
 call('settings_set_mode', 2)  # MODE_TEMP_PS1
 call('gui_request_refresh')
 assert call('settings_get_mode', 1) == 0 and label_text('lbl_mode') == 'PS2'
-for ps2_bus in (False, True):
-    call('settings_set_devlink_mode', ps2_bus)
-    call('gui_request_refresh')
-    assert label_text('lbl_mode') == label_text('lbl_usb_mode') == 'DevLink'
 call('settings_set_mode', 0)
 call('gui_init')   # A new session reuses the GUI.
 assert label_text('lbl_mode') == 'PS1' and label_text('lbl_usb_mode') == 'Normal'
 
-for name, enabled in [('Normal', False), ('PS3', True), ('PS3', True), ('Normal', False), ('PS3', True)]:
+# DevLink is a USB mode like PS3; the Boot Mode stays the console bus.
+usb_modes = {'Normal': 0, 'PS3': 1, 'DevLink': 3}
+sequence = ['Normal', 'PS3', 'PS3', 'Normal']
+devlink = 'gui_devlink_status' in syms
+if devlink:
+    sequence += ['DevLink', 'PS3', 'DevLink', 'Normal']
+sequence.append('PS3')
+for name in sequence:
     call('lv_event_send', usb_row, click, 0)
-    call('lv_event_send', dict(label_rows(object_ptr('option_page')))[name], click, 0)
-    assert bool(call('settings_get_mca_enabled')) == enabled
-    assert call('settings_get_usb_mode', 1) == enabled
-    assert label_text('lbl_usb_mode') == name
+    choices = dict(label_rows(object_ptr('option_page')))
+    assert ('DevLink' in choices) == devlink
+    call('lv_event_send', choices[name], click, 0)
+    assert bool(call('settings_get_mca_enabled')) == (name == 'PS3')
+    assert call('settings_get_usb_mode', 1) == usb_modes[name]
+    assert label_text('lbl_usb_mode') == name and label_text('lbl_mode') == 'PS1'
     call('gui_menu_collect')
 call('lv_event_send', usb_row, click, 0)
 call('lv_event_send', dict(label_rows(object_ptr('option_page')))['Mass'], click, 0)

@@ -245,10 +245,11 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
         ps2_card_backend->shutdown();
 
         log(LOG_TRACE, "%s exit\n", __func__);
+        int usb_mode = settings_get_usb_mode(true);
         if (settings_get_mode(true) != MODE_PS2
             || settings_get_ps2_variant() != memcard_variant
             || settings_get_mca_enabled() != backend_mode
-            || settings_get_usb_mode(true) == USB_MODE_MASS) {
+            || usb_mode == USB_MODE_MASS || usb_mode == USB_MODE_DEVLINK) {
             log(LOG_TRACE, "Mode, variant or USB profile changed, exiting memcard core\n");
             return;
         } else {

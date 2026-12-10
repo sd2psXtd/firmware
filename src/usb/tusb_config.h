@@ -17,7 +17,11 @@
 #endif
 
 /* The Pico CDC profile remains available alongside the alternate MCA class. */
-#define CFG_TUD_CDC 2 /* commands and logs; DevLink data (DevLink Mode only) */
+#if WITH_DEVLINK
+#define CFG_TUD_CDC 2 /* command port and DevLink data port */
+#else
+#define CFG_TUD_CDC 1
+#endif
 #define CFG_TUD_MSC 1
 #define CFG_TUD_MSC_EP_BUFSIZE 512
 #define CFG_TUD_HID 0

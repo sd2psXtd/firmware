@@ -1,37 +1,42 @@
 # DevLink Mode
 
-DevLink is a dedicated mode for PS1 and retail PS2 homebrew development through
-a direct memory-card slot. It owns the console pins and USB session while
-selected. The PS1/PS2 memory-card dispatchers and their MMCE paths are separate.
+DevLink is a USB mode for PS1 and retail PS2 homebrew development through a
+direct memory-card slot. It owns the console pins and USB session while
+selected, in place of card emulation. The PS1/PS2 memory-card dispatchers and their MMCE paths are separate.
 
-DevLink is meant for developers and has no menu entry. Enter it on the USB
-serial console:
+
+## Entering DevLink
+
+Select **USB Mode → DevLink** on the display, or enter on the USB serial
+console:
 
 ```
 set mode devlink [ps1|ps2]
 ```
 
-Without a bus it keeps the current DevLink bus, or follows the card mode when
-coming from PS1 or PS2 card emulation. Leave it with `set mode ps1` or
-`set mode ps2`, or with **Boot Mode → PS1/PS2** on the display. While DevLink
-runs, the serial console answers `help`, `version`, `ls`, `stat`, `reset` and
-`set mode`; card and channel commands are refused. The settings file also
-accepts the mode:
+DevLink runs on the bus of the **Boot Mode**: PS1 or PS2. Changing the Boot
+Mode while DevLink is selected moves it to the other bus; the optional
+`ps1`/`ps2` argument sets the Boot Mode first. DevLink replaces **Normal** or
+**PS3**, as those replace it. Leave it with **USB Mode → Normal/PS3**, or
+`set mode normal` / `set mode mca`. While DevLink runs, the serial console
+refuses card, channel and game commands. The settings file stores it as the
+USB mode:
 
 ```ini
 [General]
-Mode=DevLink
-DevLinkBus=PS1
+Mode=PS1
+USBMode=DevLink
 ```
 
-The mode and bus are persisted in the existing flash settings, so DevLink
-survives a reboot or power cycle until it is left. A device
+The USB mode is persisted in the existing flash settings, so DevLink
+survives a reboot or power cycle until it is left. Firmware built without
+DevLink keeps the saved selection but starts Normal. A device
 with DevLink already saved can boot it without a mounted SD card. The bridge
 borrows the card image buffer, which DevLink does not otherwise use (`bigmem`
 on PSRAM builds, `cache` otherwise; `src/devlink/shared.h`), for its queues,
 link state and frame buffers (24 KB) and clears it when the mode ends.
-PSRAM, when fitted, is initialized for the output backlog. Choosing a new
-mode or DevLink bus stops the bridge, releases its PIO state machines, and
+PSRAM, when fitted, is initialized for the output backlog. Choosing another
+USB mode or Boot Mode stops the bridge, releases its PIO state machines, and
 re-enumerates USB.
 
 ## USB profile
@@ -105,7 +110,7 @@ The ordinary PS1, MCA and MSC host suites also cover profile and mode transition
 
 Before qualifying physical use, capture SEL, CLK, CMD, DAT and ACK on both
 direct slots. Verify PS1 open-drain behavior, PS2 pre-probe high impedance,
-lease expiry, response alignment, and deselection after the exchange length. `set mode devlink` / `set mode devlink ps2` / `set mode ps1`, the two-port
+lease expiry, response alignment, and deselection after the exchange length. `set mode devlink` / `set mode devlink ps2` / leaving DevLink, the two-port
 enumeration, the data port's link status record, `picotool reboot` in DevLink
 Mode and persistence across a reset were checked on hardware (2026-12-06). On
 a PS1 (2026-12-08): upload about 60 KiB/s, ping 3 ms, console TTY 48.7 KiB/s

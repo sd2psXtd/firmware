@@ -13,7 +13,9 @@
 #include "input.h"
 #include "config.h"
 #include "debug.h"
+#if WITH_DEVLINK
 #include "devlink/mode.h"
+#endif
 #include "pico/time.h"
 #include "sd.h"
 #include "settings.h"
@@ -75,12 +77,33 @@ static void debug_task(void) {
 }
 
 
+/* What runs for one USB session: card emulation, or a USB mode that replaces it. */
+typedef struct {
+    const char *name;
+    void (*init)(void);
+    bool (*task)(void);
+    void (*deinit)(void);
+} run_mode_t;
+
+static const run_mode_t run_mode_ps1 = {"PS1", ps1_init, ps1_task, ps1_deinit};
+static const run_mode_t run_mode_ps2 = {"PS2", ps2_init, ps2_task, ps2_deinit};
+static const run_mode_t run_mode_storage = {"USB storage", usb_storage_init, usb_storage_task, usb_storage_deinit};
+#if WITH_DEVLINK
+static const run_mode_t run_mode_devlink = {"DevLink", devlink_mode_init, devlink_mode_task, devlink_mode_deinit};
+#endif
+
+static const run_mode_t *select_run_mode(int usb_mode) {
+    switch (usb_mode) {
+        case USB_MODE_MASS: return &run_mode_storage;
+#if WITH_DEVLINK
+        case USB_MODE_DEVLINK: return &run_mode_devlink;
+#endif
+        default: return settings_get_mode(true) == MODE_PS2 ? &run_mode_ps2 : &run_mode_ps1;
+    }
+}
 
 int main() {
     int mhz = 240;
-    void (*mode_init)(void);
-    bool (*mode_task)(void);
-    void (*mode_deinit)(void);
     input_init();
     update_flash_capacity();
     check_bootloader_reset();
@@ -111,7 +134,7 @@ int main() {
     settings_init();
     usb_session_init();
 #if WITH_PSRAM
-    bool psram_ready = false;
+    psram_init();
 #endif
     game_db_init();
 
@@ -119,52 +142,25 @@ int main() {
     led_init();
 #endif
 
-    sd_init(settings_get_mode(true) != MODE_DEVLINK);
-
     while (1) {
+        /* Mounts the SD card as the USB mode requires and imports settings.ini,
+           which may change the modes selected below. */
         settings_prepare_session();
         usb_session_prepare();
-        int usb_mode = usb_session_get_mode();
-#if WITH_PSRAM
-        if (!psram_ready && usb_mode != USB_MODE_MASS) {
-            psram_init();
-            psram_ready = true;
-        }
-#endif
+        const run_mode_t *mode = select_run_mode(usb_session_get_mode());
+        QPRINTF("Starting %s mode...\n", mode->name);
 
-        if (usb_mode == USB_MODE_MASS) {
-            QPRINTF("Starting USB storage mode...\n");
-            mode_init = usb_storage_init;
-            mode_task = usb_storage_task;
-            mode_deinit = usb_storage_deinit;
-        } else if (usb_mode == USB_MODE_DEVLINK) {
-            QPRINTF("Starting DevLink mode...\n");
-            mode_init = devlink_mode_init;
-            mode_task = devlink_mode_task;
-            mode_deinit = devlink_mode_deinit;
-        } else if (settings_get_mode(true) == MODE_PS2) {
-            QPRINTF("Starting PS2 mode...\n");
-            mode_init = ps2_init;
-            mode_task = ps2_task;
-            mode_deinit = ps2_deinit;
-        } else {
-            QPRINTF("Starting PS1 mode...\n");
-            mode_init = ps1_init;
-            mode_task = ps1_task;
-            mode_deinit = ps1_deinit;
-        }
-
-        mode_init();
+        mode->init();
         usb_session_start();
         while (true) {
             usb_session_poll();
             debug_task();
-            bool mode_running = mode_task();
+            bool mode_running = mode->task();
             if (!usb_session_continue(mode_running))
                 break;
         }
         usb_session_end_mode();
-        mode_deinit();
+        mode->deinit();
 
         // ReArm PS2 retry counter
         ps2_mmceman_rearm_retry_counter();

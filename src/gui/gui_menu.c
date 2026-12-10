@@ -251,7 +251,6 @@ static void update_cardsize_summary(void) {
 
 static const char *mode_summary(void) {
     switch (settings_get_mode(false)) {
-        case MODE_DEVLINK: return "DevLink";
         case MODE_PS2: return "PS2";
         default: return "PS1";
     }
@@ -260,7 +259,9 @@ static const char *mode_summary(void) {
 static const char *usb_mode_summary(void) {
     switch (settings_get_usb_mode(true)) {
         case USB_MODE_MASS: return "Mass";
+#if WITH_DEVLINK
         case USB_MODE_DEVLINK: return "DevLink";
+#endif
         case USB_MODE_MCA: return "PS3";
         default: return "Normal";
     }
@@ -500,16 +501,16 @@ static void build_mode(lv_obj_t *page) {
     int mode = settings_get_mode(false);
     create_choice(page, "PS1", mode == MODE_PS1, evt_switch_mode, MODE_PS1);
     create_choice(page, "PS2", mode == MODE_PS2, evt_switch_mode, MODE_PS2);
-    /* DevLink Mode is entered over USB serial only ("set mode devlink");
-       either choice here leaves it. */
+    /* In DevLink USB mode this selects the bus DevLink runs on. */
 }
 
 static void build_usb_mode(lv_obj_t *page) {
-    if (settings_get_mode(true) != MODE_DEVLINK) {
-        bool mca = settings_get_mca_enabled();
-        create_choice(page, "Normal", !mca, evt_set_usb_mode, USB_MODE_UART);
-        create_choice(page, "PS3", mca, evt_set_usb_mode, USB_MODE_MCA);
-    }
+    int usb_mode = settings_get_usb_mode(false);
+    create_choice(page, "Normal", usb_mode == USB_MODE_UART, evt_set_usb_mode, USB_MODE_UART);
+    create_choice(page, "PS3", usb_mode == USB_MODE_MCA, evt_set_usb_mode, USB_MODE_MCA);
+#if WITH_DEVLINK
+    create_choice(page, "DevLink", usb_mode == USB_MODE_DEVLINK, evt_set_usb_mode, USB_MODE_DEVLINK);
+#endif
     if (sd_is_initialized())
         create_choice(page, "Mass", false, evt_usb_storage, 0);
 }

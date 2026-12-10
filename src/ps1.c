@@ -91,8 +91,9 @@ bool ps1_task() {
     led_task();
 #endif
     ps1_mc_data_interface_task();
+    int usb_mode = settings_get_usb_mode(true);
     if ((MODE_PS1 != settings_get_mode(true))
-        || USB_MODE_MASS == settings_get_usb_mode(true))
+        || USB_MODE_MASS == usb_mode || USB_MODE_DEVLINK == usb_mode)
         return false;
 
     return backend_running;

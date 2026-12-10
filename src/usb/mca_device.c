@@ -1,7 +1,9 @@
 #include "mca_device.h"
 
 #include "device/usbd.h"
+#if WITH_DEVLINK
 #include "devlink/cdc.h"
+#endif
 #include "device/usbd_pvt.h"
 #include "bsp/board.h"
 #include "config.h"
@@ -65,8 +67,10 @@ bool mca_device_profile_is_mca(void) {
 
 static void usb_session_stop(void) {
     bool stdio_profile = !profile_mca;
+#if WITH_DEVLINK
     if (session_usb_mode == USB_MODE_DEVLINK)
         devlink_cdc_stop();
+#endif
     if (stdio_profile) {
         stdio_set_driver_enabled(&stdio_usb, false);
         sleep_ms(PICO_STDIO_USB_DEINIT_DELAY_MS);

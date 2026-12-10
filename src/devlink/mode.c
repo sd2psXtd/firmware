@@ -38,8 +38,13 @@ static void devlink_core1(void) {
         tight_loop_contents();
 }
 
+/* DevLink uses the bus of the saved Boot Mode, as shown in the menu. */
+static bool boot_mode_ps2(void) {
+    return settings_get_mode(false) == MODE_PS2;
+}
+
 void devlink_mode_init(void) {
-    ps2_bus = settings_get_devlink_ps2();
+    ps2_bus = boot_mode_ps2();
     dl_bridge_init();
     devlink_cdc_init();
     atomic_init(&stop_requested, false);
@@ -63,9 +68,7 @@ bool devlink_mode_task(void) {
     gui_task();
     oled_task();
 #endif
-    return settings_get_mode(true) == MODE_DEVLINK &&
-           settings_get_usb_mode(true) == USB_MODE_DEVLINK &&
-           ps2_bus == settings_get_devlink_ps2();
+    return settings_get_usb_mode(true) == USB_MODE_DEVLINK && ps2_bus == boot_mode_ps2();
 }
 
 void devlink_mode_deinit(void) {

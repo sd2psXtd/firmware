@@ -38,7 +38,6 @@ enum {
     MODE_PS1 = 0,
     MODE_PS2 = 1,
     MODE_TEMP_PS1 = 2,
-    MODE_DEVLINK = 3
 };
 
 enum {
@@ -55,13 +54,12 @@ enum {
     USB_MODE_DEVLINK = 3
 };
 
-/* Current includes the temporary Mass and dedicated DevLink USB profiles. */
+/* Normal, PS3 and DevLink persist; current also reports the temporary Mass
+   override. DevLink runs on the Boot Mode's bus instead of emulating a card. */
 int settings_get_usb_mode(bool current);
 void settings_set_usb_mode(int mode);
 int settings_get_mode(bool current);
 void settings_set_mode(int mode);
-bool settings_get_devlink_ps2(void);
-void settings_set_devlink_mode(bool ps2);
 bool settings_get_mca_enabled(void);
 void settings_set_mca_enabled(bool enabled);
 bool settings_get_tap_switches_card(void);

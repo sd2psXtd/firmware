@@ -462,11 +462,12 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
         ps1_card_backend->shutdown();
 
         log(LOG_TRACE, "%s exit\n", __func__);
-        /* Mass storage is a temporary USB override: neither the console mode
-           nor the saved MCA flag necessarily changes when entering it. */
+        /* Mass storage and DevLink replace card emulation without changing
+           the console mode or the MCA flag that picked this backend. */
+        int usb_mode = settings_get_usb_mode(true);
         if (settings_get_mode(true) != MODE_PS1 ||
             settings_get_mca_enabled() != backend_mode ||
-            settings_get_usb_mode(true) == USB_MODE_MASS) {
+            usb_mode == USB_MODE_MASS || usb_mode == USB_MODE_DEVLINK) {
             log(LOG_TRACE, "Mode or USB profile changed, exiting memcard core\n");
             return;
         } else {

@@ -528,6 +528,7 @@ static void evt_scr_menu(lv_event_t *event) {
     }
 }
 
+#if WITH_DEVLINK
 /* DevLink Mode screen (devlink/mode.c reports its state every task pass) */
 static lv_obj_t *scr_devlink, *devlink_port_lbl, *devlink_bus_icon, *devlink_out_lbl, *devlink_in_lbl,
     *devlink_in_caption, *devlink_text_lbl, *devlink_out_indicator, *devlink_in_indicator;
@@ -544,6 +545,7 @@ void gui_devlink_status(bool running, bool port_open, bool linked, uint32_t to_h
         gui_request_refresh();
     }
 }
+#endif
 
 static void update_main_status(void) {
     if (!main_status)
@@ -660,6 +662,7 @@ static void create_main_screen(void) {
     lv_obj_add_flag(g_write_indicator, LV_OBJ_FLAG_HIDDEN);
 }
 
+#if WITH_DEVLINK
 /* DevLink screen: the menu button opens the menu (the main screen's card and
  * channel keys have no meaning here). */
 static void evt_scr_devlink(lv_event_t *event) {
@@ -754,7 +757,7 @@ static void update_devlink_screen(bool force) {
     shown_out = out;
     shown_in = in;
 
-    const bool ps2 = settings_get_devlink_ps2();
+    const bool ps2 = settings_get_mode(false) == MODE_PS2;
     lv_label_set_text_static(devlink_port_lbl, devlink_linked ? "Linked" : devlink_port_open ? "Port open" : "Port closed");
     lv_label_set_text_static(devlink_bus_icon, ps2 ? ICON_PS2 : ICON_PS1);
     lv_label_set_text_static(devlink_in_caption, ps2 ? "To PS2" : "To PS1");
@@ -762,6 +765,7 @@ static void update_devlink_screen(bool force) {
     ui_label_set_bytes(devlink_in_lbl, in);
     lv_label_set_text_static(devlink_text_lbl, !devlink_running ? "Bus error" : ps2 ? "DevLink PS2" : "DevLink PS1");
 }
+#endif
 
 static void create_cardswitch_screen(void) {
     scr_card_switch = ui_scr_create();
@@ -880,7 +884,9 @@ static void create_ui(void) {
 
     create_nav();
     create_main_screen();
+#if WITH_DEVLINK
     create_devlink_screen();
+#endif
     scr_menu = ui_scr_create();
     lv_obj_add_event_cb(scr_menu, evt_scr_menu, LV_EVENT_ALL, NULL);
     gui_menu_create(scr_menu);
@@ -1024,7 +1030,11 @@ void gui_task(void) {
                 ui_state = UI_STATE_MAIN;
                 __attribute__((fallthrough));
             case UI_STATE_MAIN:
-                ui_goto_screen(settings_get_mode(true) == MODE_DEVLINK ? scr_devlink : scr_main);
+#if WITH_DEVLINK
+                ui_goto_screen(settings_get_usb_mode(true) == USB_MODE_DEVLINK ? scr_devlink : scr_main);
+#else
+                ui_goto_screen(scr_main);
+#endif
                 break;
             case UI_STATE_SWITCHING:
                 ui_goto_screen(scr_card_switch);
@@ -1041,10 +1051,13 @@ void gui_task(void) {
 
     if (ui_state == UI_STATE_MAIN) {
         int mode = settings_get_mode(true);
-        if (mode == MODE_DEVLINK) {
+#if WITH_DEVLINK
+        if (settings_get_usb_mode(true) == USB_MODE_DEVLINK) {
             update_devlink_screen(refresh_gui);
             refresh_gui = false;
-        } else if (mode == MODE_PS1) {
+        } else
+#endif
+        if (mode == MODE_PS1) {
             static int displayed_card_idx = -1;
             static int displayed_card_channel = -1;
             static ps1_cardman_state_t cardman_state = PS1_CM_STATE_NORMAL;
@@ -1145,7 +1158,9 @@ void gui_task(void) {
         }
     }
     if (splash_game_image_available
-        && settings_get_mode(true) != MODE_DEVLINK
+#if WITH_DEVLINK
+        && settings_get_usb_mode(true) != USB_MODE_DEVLINK
+#endif
         && (ui_state == UI_STATE_MAIN)
         && (time_us_64() - time_screen > GUI_SCREEN_IMAGE_TIMEOUT_US)) {
             ui_state = UI_STATE_GAME_IMG;

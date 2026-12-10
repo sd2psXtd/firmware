@@ -18,7 +18,9 @@ static unsigned default_card_switches;
 static unsigned settings_writes;
 static bool sd_mounted = true, sd_inserted = true;
 static unsigned sd_mount_attempts, sd_fatal_count, ini_reads, ini_writes;
-static const char *ini_mode = "DevLink";
+static const char *ini_mode, *ini_usb, *ini_mca;
+static char written_ini[4096];
+static size_t written_ini_length;
 
 void fatal(int error, const char *format, ...) {
     (void)error;
@@ -36,20 +38,30 @@ wear_leveling_status_t wear_leveling_write(uint32_t address, const void *value, 
 }
 bool sd_is_initialized(void) { return sd_mounted; }
 void sd_init(bool required) {
-    assert(required && !sd_mounted);
+    assert(!sd_mounted);
     ++sd_mount_attempts;
     sd_mounted = sd_inserted;
-    if (!sd_mounted)
+    if (!sd_mounted && required)
         fatal(0, "missing SD");
 }
 int sd_exists(const char *path) { (void)path; assert(sd_mounted); return 1; }
 int sd_mkdir(const char *path) { (void)path; return 0; }
-int sd_open(const char *path, int flags) { (void)path; (void)flags; return 1; }
+int sd_open(const char *path, int flags) {
+    (void)path;
+    if (flags & O_TRUNC) {
+        written_ini_length = 0;
+        written_ini[0] = '\0';
+    }
+    return 1;
+}
 int sd_close(int fd) { (void)fd; return 0; }
 int sd_write(int fd, void *value, size_t length) {
     (void)fd;
-    (void)value;
     assert(sd_mounted);
+    assert(written_ini_length + length < sizeof(written_ini));
+    memcpy(written_ini + written_ini_length, value, length);
+    written_ini_length += length;
+    written_ini[written_ini_length] = '\0';
     ++ini_writes;
     return (int)length;
 }
@@ -57,7 +69,12 @@ int ini_parse_sd_file(int fd, ini_handler handler, void *user) {
     (void)fd;
     assert(sd_mounted);
     ++ini_reads;
-    handler(user, "General", "Mode", ini_mode);
+    if (ini_mode)
+        handler(user, "General", "Mode", ini_mode);
+    if (ini_usb)
+        handler(user, "General", "USBMode", ini_usb);
+    if (ini_mca)
+        handler(user, "General", "MCA", ini_mca);
     handler(user, "PS2", "MaxChannels", "12");
     return 0;
 }
@@ -119,40 +136,165 @@ static void reset_with_profile(bool mca) {
     ps1_mmce_task();
 }
 
-static void check_late_mount(int mode) {
-    load_persistent_mode(MODE_DEVLINK);
+enum {
+    SYS_FLAGS_OFFSET = 14,
+    MCA_BIT = 1u << 2,
+    DEVLINK_BIT = 1u << 6,
+    USB_BITS = MCA_BIT | DEVLINK_BIT,
+};
+
+static void load_persistent_usb_mode(int mode, int usb_mode) {
+    load_persistent_mode(mode);
+    settings_set_usb_mode(usb_mode);
+    settings_init();
+}
+
+#if WITH_DEVLINK
+/* DevLink, PS3 and Normal are one saved USB mode: picking one replaces the
+   other, and the boot mode (DevLink's bus) is independent of it. */
+static void check_usb_mode_exclusive(void) {
+    for (int mode = MODE_PS1; mode <= MODE_PS2; ++mode) {
+        load_persistent_usb_mode(mode, USB_MODE_DEVLINK);
+        assert(settings_get_mode(true) == mode && !settings_get_mca_enabled());
+        assert(settings_get_usb_mode(false) == USB_MODE_DEVLINK && settings_get_usb_mode(true) == USB_MODE_DEVLINK);
+        assert((saved_settings[SYS_FLAGS_OFFSET] & USB_BITS) == DEVLINK_BIT);
+        assert(strstr(written_ini, mode == MODE_PS2 ? "Mode=PS2\nUSBMode=DevLink\n" : "Mode=PS1\nUSBMode=DevLink\n"));
+
+        /* Disabling PS3 (the MCA debug exit) leaves DevLink alone. */
+        unsigned writes = settings_writes;
+        settings_set_mca_enabled(false);
+        assert(settings_writes == writes && settings_get_usb_mode(true) == USB_MODE_DEVLINK);
+
+        /* Changing the boot mode moves DevLink to the other bus. */
+        settings_set_mode(!mode);
+        assert(settings_get_mode(false) == !mode && settings_get_usb_mode(true) == USB_MODE_DEVLINK);
+        settings_set_mode(mode);
+
+        settings_set_usb_mode(USB_MODE_MCA);
+        settings_init();
+        assert(settings_get_usb_mode(true) == USB_MODE_MCA && settings_get_mode(true) == mode);
+        assert((saved_settings[SYS_FLAGS_OFFSET] & USB_BITS) == MCA_BIT);
+        assert(strstr(written_ini, "USBMode=PS3\n"));
+
+        settings_set_usb_mode(USB_MODE_DEVLINK);
+        assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK && !settings_get_mca_enabled());
+        settings_set_usb_mode(USB_MODE_UART);
+        settings_init();
+        assert(settings_get_usb_mode(true) == USB_MODE_UART);
+        assert((saved_settings[SYS_FLAGS_OFFSET] & USB_BITS) == 0);
+        assert(strstr(written_ini, "USBMode=Normal\n"));
+    }
+
+    /* Mass is a temporary override on top of DevLink. */
+    load_persistent_usb_mode(MODE_PS1, USB_MODE_DEVLINK);
+    unsigned writes = settings_writes;
+    settings_set_usb_mode(USB_MODE_MASS);
+    assert(settings_get_usb_mode(true) == USB_MODE_MASS && settings_get_usb_mode(false) == USB_MODE_DEVLINK);
+    settings_set_usb_mode(settings_get_usb_mode(false));
+    assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK && settings_writes == writes);
+}
+
+static void check_ini_import(void) {
+    static const struct {
+        int initial;
+        const char *usb, *mca;
+        int expected;
+    } cases[] = {
+        {USB_MODE_UART, "DevLink", NULL, USB_MODE_DEVLINK},
+        {USB_MODE_DEVLINK, "PS3", NULL, USB_MODE_MCA},
+        {USB_MODE_MCA, "DevLink", NULL, USB_MODE_DEVLINK},
+        {USB_MODE_DEVLINK, "Normal", NULL, USB_MODE_UART},
+        {USB_MODE_DEVLINK, "bogus", NULL, USB_MODE_DEVLINK},
+        /* Files written before USBMode only carry MCA. */
+        {USB_MODE_DEVLINK, NULL, "ON", USB_MODE_MCA},
+        {USB_MODE_DEVLINK, NULL, "OFF", USB_MODE_DEVLINK},
+        {USB_MODE_MCA, NULL, "OFF", USB_MODE_UART},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        load_persistent_usb_mode(MODE_PS2, cases[i].initial);
+        ini_usb = cases[i].usb;
+        ini_mca = cases[i].mca;
+        settings_prepare_session();
+        assert(settings_get_usb_mode(true) == cases[i].expected && settings_get_mode(true) == MODE_PS2);
+        settings_init();
+        assert(settings_get_usb_mode(true) == cases[i].expected);
+    }
+    ini_usb = ini_mca = NULL;
+}
+
+/* DevLink does not need the SD card. Leaving it mounts the card, and a USB
+   mode chosen before that overrides the INI for this boot. */
+static void check_late_mount(int usb_mode) {
+    load_persistent_usb_mode(MODE_PS1, USB_MODE_DEVLINK);
+    ini_usb = "DevLink";
     sd_mount_attempts = sd_fatal_count = ini_reads = ini_writes = 0;
     sd_mounted = sd_inserted = false;
     settings_prepare_session();
-    assert(sd_mount_attempts == 0 && ini_reads == 0);
+    assert(sd_mount_attempts == 1 && sd_fatal_count == 0 && ini_reads == 0);
 
-    if (mode == USB_MODE_MASS)
-        settings_set_usb_mode(USB_MODE_MASS);
-    else
-        settings_set_mode(mode);
+    /* Selecting DevLink's bus keeps it running without the card. */
+    settings_set_mode(MODE_PS2);
     settings_prepare_session();
-    assert(sd_mount_attempts == 1 && sd_fatal_count == 1 && ini_reads == 0);
+    assert(sd_mount_attempts == 2 && sd_fatal_count == 0);
+    assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK);
+
+    settings_set_usb_mode(usb_mode);
+    settings_prepare_session();
+    assert(sd_mount_attempts == 3 && sd_fatal_count == 1 && ini_reads == 0);
 
     sd_inserted = true;
     settings_prepare_session();
-    assert(sd_mount_attempts == 2 && sd_mounted);
-    if (mode == USB_MODE_MASS) {
+    assert(sd_mount_attempts == 4 && sd_mounted);
+    if (usb_mode == USB_MODE_MASS) {
         assert(settings_get_usb_mode(true) == USB_MODE_MASS && ini_reads == 0);
         settings_set_usb_mode(settings_get_usb_mode(false));
         settings_prepare_session();
-        assert(settings_get_mode(true) == MODE_DEVLINK);
+        assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK);
     } else {
         settings_prepare_session();
-        assert(settings_get_mode(true) == mode && ini_reads == 2);
+        assert(settings_get_usb_mode(true) == usb_mode && ini_reads == 2);
     }
-    assert(settings_get_ps2_maxchannels() == 12);
-    assert(sd_mount_attempts == 2 && ini_writes == 0);
+    assert(settings_get_mode(true) == MODE_PS2 && settings_get_ps2_maxchannels() == 12);
+    assert(sd_mount_attempts == 4 && ini_writes == 0);
 
-    /* A regular cold boot still honors the INI's mode. */
+    /* A regular cold boot still honors the INI's USB mode. */
     settings_init();
     settings_prepare_session();
-    assert(settings_get_mode(true) == MODE_DEVLINK && sd_mount_attempts == 2);
+    assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK && sd_mount_attempts == 4);
+    ini_usb = NULL;
 }
+
+#else
+static void check_disabled_devlink(void) {
+    for (int mode = MODE_PS1; mode <= MODE_PS2; ++mode) {
+        load_persistent_mode(mode);
+        ini_usb = "DevLink";
+        settings_prepare_session();
+        assert((saved_settings[SYS_FLAGS_OFFSET] & USB_BITS) == DEVLINK_BIT);
+        assert(settings_get_mode(true) == mode && settings_get_usb_mode(true) == USB_MODE_UART);
+        assert(settings_get_ps2_maxchannels() == 12);
+
+        /* The selection cannot be made here, but survives for a DevLink build. */
+        unsigned writes = settings_writes;
+        settings_set_usb_mode(USB_MODE_DEVLINK);
+        settings_set_mca_enabled(false);
+        assert(settings_writes == writes);
+        settings_set_mode(!mode);
+        assert(strstr(written_ini, "USBMode=DevLink\n") != NULL);
+        settings_set_mode(mode);
+        settings_init();
+        assert(settings_get_usb_mode(true) == USB_MODE_UART);
+        assert((saved_settings[SYS_FLAGS_OFFSET] & USB_BITS) == DEVLINK_BIT);
+
+        /* Explicitly choosing a USB mode replaces it. */
+        ini_usb = NULL;
+        settings_set_usb_mode(USB_MODE_UART);
+        assert((saved_settings[SYS_FLAGS_OFFSET] & USB_BITS) == 0);
+        settings_set_usb_mode(USB_MODE_MCA);
+        assert((saved_settings[SYS_FLAGS_OFFSET] & USB_BITS) == MCA_BIT);
+    }
+}
+#endif
 
 int main(void) {
     load_persistent_mode(MODE_PS2);
@@ -194,26 +336,15 @@ int main(void) {
         assert(settings_get_usb_mode(true) == mode);
     }
 
-    settings_set_usb_mode(USB_MODE_MCA);
-    settings_set_mode(MODE_DEVLINK);
-    assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK);
-    assert(settings_get_usb_mode(false) == USB_MODE_MCA);
-    assert(!settings_get_devlink_ps2());
-    settings_set_devlink_mode(true);
-    settings_init();
-    assert(settings_get_mode(true) == MODE_DEVLINK && settings_get_devlink_ps2());
-    settings_set_mode(MODE_TEMP_PS1);
-    assert(settings_get_mode(true) == MODE_DEVLINK);
-    settings_set_usb_mode(USB_MODE_MASS);
-    assert(settings_get_usb_mode(true) == USB_MODE_MASS);
-    settings_set_usb_mode(settings_get_usb_mode(false));
-    assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK);
-    settings_set_mode(MODE_PS2);
-    assert(settings_get_mode(false) == MODE_PS2 && settings_get_usb_mode(true) == USB_MODE_MCA);
-
-    check_late_mount(MODE_PS1);
-    check_late_mount(MODE_PS2);
+#if WITH_DEVLINK
+    check_usb_mode_exclusive();
+    check_ini_import();
+    check_late_mount(USB_MODE_UART);
+    check_late_mount(USB_MODE_MCA);
     check_late_mount(USB_MODE_MASS);
+#else
+    check_disabled_devlink();
+#endif
 
     puts("mode reset regression passed");
     return 0;

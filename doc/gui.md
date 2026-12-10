@@ -53,7 +53,7 @@ Entries show their current value on the right. Entries that open another page wi
 | --- | --- |
 | <img src="images/gui/menu-boot-mode.png" width="256" alt="Boot Mode page"> | <img src="images/gui/menu-usb-mode.png" width="256" alt="USB Mode page"> |
 
-**Boot Mode** shows the saved console mode and lets you select PS1 or PS2. **USB Mode** shows the current USB profile, including when a serial command changes it. Select **Normal**, **PS3**, or **Mass** when available. See [USB interfaces](usb.md).
+**Boot Mode** shows the saved console mode and lets you select PS1 or PS2. **USB Mode** shows the current USB profile, including when a serial command changes it. Select **Normal**, **PS3**, **DevLink** (on firmware built with it), or **Mass** when available. In DevLink, the Boot Mode selects the console bus. See [USB interfaces](usb.md).
 
 ### Tap action
 

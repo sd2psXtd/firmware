@@ -9,7 +9,10 @@ set_property(CACHE VARIANT PROPERTY STRINGS
                     "PMCZero"
                     "Other")
 message(STATUS "Building for ${VARIANT}")
+# Enable DevLink only on variants qualified for the direct console link.
+set(SD2PSX_WITH_DEVLINK_DEFAULT OFF)
 if (VARIANT STREQUAL "SD2PSX")
+    set(SD2PSX_WITH_DEVLINK_DEFAULT ON)
     set(PIN_PSX_ACK 16)
     set(PIN_PSX_SEL 17)
     set(PIN_PSX_CLK 18)

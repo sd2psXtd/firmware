@@ -63,8 +63,10 @@ typedef struct {
 #define SETTINGS_SYS_FLAGS_DIM_MASK         (3u << SETTINGS_SYS_FLAGS_DIM_SHIFT)
 #define SETTINGS_SYS_FLAGS_TAP_SWITCHES_CARD (1u << 5)
 #define SETTINGS_SYS_FLAGS_DEVLINK           (1u << 6)
-#define SETTINGS_SYS_FLAGS_DEVLINK_PS2       (1u << 7)
-#define SETTINGS_SYS_FLAGS_BOOT_MODE        (SETTINGS_SYS_FLAGS_PS2_MODE | SETTINGS_SYS_FLAGS_DEVLINK)
+/* Bit 7 held a separate DevLink bus; DevLink now uses the Boot Mode's bus. */
+#define SETTINGS_SYS_FLAGS_BOOT_MODE        SETTINGS_SYS_FLAGS_PS2_MODE
+/* At most one is set: PS3 or DevLink; neither selects Normal. */
+#define SETTINGS_SYS_FLAGS_USB_MODE         (SETTINGS_SYS_FLAGS_MCA_ENABLED | SETTINGS_SYS_FLAGS_DEVLINK)
 #define SETTINGS_SYS_FLAGS_FLASH_ONLY       (SETTINGS_SYS_FLAGS_DIM_MASK | SETTINGS_SYS_FLAGS_TAP_SWITCHES_CARD)
 
 /* Zero in existing settings selects the 20-second default. */
@@ -152,24 +154,30 @@ static int parse_card_configuration(void *user, const char *section, const char 
             _s->ps2_variant = PS2_VARIANT_SC2;
         }
     } else if (MATCH("General", "Mode")) {
-        if (strcmp(value, "DevLink") == 0) {
-            _s->sys_flags |= SETTINGS_SYS_FLAGS_DEVLINK;
-        } else if (strcmp(value, "PS1") == 0 || strcmp(value, "PS2") == 0) {
+        if (strcmp(value, "PS1") == 0 || strcmp(value, "PS2") == 0) {
             _s->sys_flags &= ~SETTINGS_SYS_FLAGS_BOOT_MODE;
             if (strcmp(value, "PS2") == 0)
                 _s->sys_flags |= SETTINGS_SYS_FLAGS_PS2_MODE;
         }
-    } else if (MATCH("General", "DevLinkBus")) {
-        if (strcmp(value, "PS2") == 0)
-            _s->sys_flags |= SETTINGS_SYS_FLAGS_DEVLINK_PS2;
-        else if (strcmp(value, "PS1") == 0)
-            _s->sys_flags &= ~SETTINGS_SYS_FLAGS_DEVLINK_PS2;
+    } else if (MATCH("General", "USBMode")) {
+        uint8_t usb_flags = 0xff;
+        if (strcmp(value, "Normal") == 0)
+            usb_flags = 0;
+        else if (strcmp(value, "PS3") == 0)
+            usb_flags = SETTINGS_SYS_FLAGS_MCA_ENABLED;
+        else if (strcmp(value, "DevLink") == 0)
+            usb_flags = SETTINGS_SYS_FLAGS_DEVLINK;
+        if (usb_flags != 0xff)
+            _s->sys_flags = (_s->sys_flags & ~SETTINGS_SYS_FLAGS_USB_MODE) | usb_flags;
     } else if (MATCH("General", "FlippedScreen")
         && DIFFERS(value, ((_s->sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) > 0))) {
         _s->sys_flags ^= SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY;
-    } else if (MATCH("General", "MCA")
-        && DIFFERS(value, ((_s->sys_flags & SETTINGS_SYS_FLAGS_MCA_ENABLED) > 0))) {
-        _s->sys_flags ^= SETTINGS_SYS_FLAGS_MCA_ENABLED;
+    } else if (MATCH("General", "MCA")) {
+        /* Before USBMode: ON selected PS3, OFF left any other USB mode alone. */
+        if (strcmp(value, "ON") == 0)
+            _s->sys_flags = (_s->sys_flags & ~SETTINGS_SYS_FLAGS_USB_MODE) | SETTINGS_SYS_FLAGS_MCA_ENABLED;
+        else
+            _s->sys_flags &= ~SETTINGS_SYS_FLAGS_MCA_ENABLED;
     }
     #undef MATCH
     return 1;
@@ -240,14 +248,14 @@ static void settings_serialize(void) {
         char line_buffer[256] = { 0x0 };
         int written = snprintf(line_buffer, 256, "[General]\n");
         sd_write(fd, line_buffer, written);
-        int mode = settings_get_mode(false);
-        written = snprintf(line_buffer, 256, "Mode=%s\nDevLinkBus=%s\n",
-                           mode == MODE_DEVLINK ? "DevLink" : mode == MODE_PS2 ? "PS2" : "PS1",
-                           settings_get_devlink_ps2() ? "PS2" : "PS1");
+        /* From the flags: a build without DevLink still preserves its selection. */
+        uint8_t flags = settings.sys_flags;
+        written = snprintf(line_buffer, 256, "Mode=%s\nUSBMode=%s\n",
+                           flags & SETTINGS_SYS_FLAGS_PS2_MODE ? "PS2" : "PS1",
+                           flags & SETTINGS_SYS_FLAGS_MCA_ENABLED ? "PS3" :
+                           flags & SETTINGS_SYS_FLAGS_DEVLINK ? "DevLink" : "Normal");
         sd_write(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "FlippedScreen=%s\n", ((settings.sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) > 0) ? "ON" : "OFF");
-        sd_write(fd, line_buffer, written);
-        written = snprintf(line_buffer, 256, "MCA=%s\n", settings_get_mca_enabled() ? "ON" : "OFF");
         sd_write(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "[PS1]\n");
         sd_write(fd, line_buffer, written);
@@ -322,8 +330,9 @@ static void settings_reset(void) {
 
 void settings_prepare_session(void) {
     int usb_mode = settings_get_usb_mode(true);
-    if (usb_mode != USB_MODE_DEVLINK && !sd_is_initialized())
-        sd_init(true);
+    /* DevLink runs without a card; every other mode stops until one mounts. */
+    if (!sd_is_initialized())
+        sd_init(usb_mode != USB_MODE_DEVLINK);
     if (usb_mode == USB_MODE_MASS || !sd_is_initialized())
         return;
     if (sd_exists(settings_path)) {
@@ -514,24 +523,13 @@ void settings_set_ps1_boot_channel(int chan) {
 }
 
 int settings_get_mode(bool current) {
-    if (settings.sys_flags & SETTINGS_SYS_FLAGS_DEVLINK)
-        return MODE_DEVLINK;
     if (current && tempmode == MODE_TEMP_PS1)
         return MODE_PS1;
     return (settings.sys_flags & SETTINGS_SYS_FLAGS_PS2_MODE) ? MODE_PS2 : MODE_PS1;
 }
 
-bool settings_get_devlink_ps2(void) {
-    return (settings.sys_flags & SETTINGS_SYS_FLAGS_DEVLINK_PS2) != 0;
-}
-
-/* DevLink Mode on the given bus with a single settings write. */
-void settings_set_devlink_mode(bool ps2) {
-    uint8_t flags = settings.sys_flags | SETTINGS_SYS_FLAGS_DEVLINK;
-    flags = ps2 ? (flags | SETTINGS_SYS_FLAGS_DEVLINK_PS2) : (flags & ~SETTINGS_SYS_FLAGS_DEVLINK_PS2);
-    tempmode = MODE_DEVLINK;
-    if (!sd_is_initialized())
-        mode_selected_without_sd |= SETTINGS_SYS_FLAGS_BOOT_MODE | SETTINGS_SYS_FLAGS_DEVLINK_PS2;
+static void settings_store_usb_flags(uint8_t usb_flags) {
+    uint8_t flags = (settings.sys_flags & ~SETTINGS_SYS_FLAGS_USB_MODE) | usb_flags;
     if (flags != settings.sys_flags) {
         settings.sys_flags = flags;
         SETTINGS_UPDATE_FIELD(sys_flags);
@@ -542,11 +540,12 @@ bool settings_get_mca_enabled(void) {
     return (settings.sys_flags & SETTINGS_SYS_FLAGS_MCA_ENABLED) != 0;
 }
 
+/* Disabling leaves a DevLink selection alone; only PS3 falls back to Normal. */
 void settings_set_mca_enabled(bool enabled) {
-    if (enabled != settings_get_mca_enabled()) {
-        settings.sys_flags ^= SETTINGS_SYS_FLAGS_MCA_ENABLED;
-        SETTINGS_UPDATE_FIELD(sys_flags);
-    }
+    if (enabled)
+        settings_set_usb_mode(USB_MODE_MCA);
+    else if (settings_get_mca_enabled())
+        settings_store_usb_flags(0);
 }
 
 bool settings_get_tap_switches_card(void) {
@@ -563,22 +562,34 @@ void settings_set_tap_switches_card(bool enabled) {
 int settings_get_usb_mode(bool current) {
     if (current && temp_usb_mode == USB_MODE_MASS)
         return USB_MODE_MASS;
-    if (current && settings_get_mode(true) == MODE_DEVLINK)
+    if (settings_get_mca_enabled())
+        return USB_MODE_MCA;
+#if WITH_DEVLINK
+    if (settings.sys_flags & SETTINGS_SYS_FLAGS_DEVLINK)
         return USB_MODE_DEVLINK;
-    return settings_get_mca_enabled() ? USB_MODE_MCA : USB_MODE_UART;
+#endif
+    return USB_MODE_UART;
 }
 
 void settings_set_usb_mode(int mode) {
-    if (mode == USB_MODE_MASS) {
-        temp_usb_mode = USB_MODE_MASS;
-        return;
+    uint8_t usb_flags;
+    switch (mode) {
+        case USB_MODE_MASS:
+            temp_usb_mode = USB_MODE_MASS;
+            return;
+        case USB_MODE_UART: usb_flags = 0; break;
+        case USB_MODE_MCA: usb_flags = SETTINGS_SYS_FLAGS_MCA_ENABLED; break;
+#if WITH_DEVLINK
+        case USB_MODE_DEVLINK: usb_flags = SETTINGS_SYS_FLAGS_DEVLINK; break;
+#endif
+        default: return;
     }
-    if (mode != USB_MODE_UART && mode != USB_MODE_MCA)
-        return;
 
-    /* Clear the override even when the saved MCA bit already matches. */
+    /* Clear the Mass override even when the saved mode already matches. */
     temp_usb_mode = mode;
-    settings_set_mca_enabled(mode == USB_MODE_MCA);
+    if (!sd_is_initialized())
+        mode_selected_without_sd |= SETTINGS_SYS_FLAGS_USB_MODE;
+    settings_store_usb_flags(usb_flags);
 }
 
 void settings_set_mode(int mode) {
@@ -587,23 +598,19 @@ void settings_set_mode(int mode) {
             tempmode = MODE_TEMP_PS1;
         return;
     }
-    if (mode != MODE_PS1 && mode != MODE_PS2 && mode != MODE_DEVLINK)
+    if (mode != MODE_PS1 && mode != MODE_PS2)
         return;
 
     tempmode = mode;
     if (!sd_is_initialized())
         mode_selected_without_sd |= SETTINGS_SYS_FLAGS_BOOT_MODE;
-    if (mode == settings_get_mode(false))
-        return;
-
-    if (mode == MODE_DEVLINK) {
-        settings.sys_flags |= SETTINGS_SYS_FLAGS_DEVLINK;
-    } else {
-        settings.sys_flags &= ~SETTINGS_SYS_FLAGS_BOOT_MODE;
-        if (mode == MODE_PS2)
-            settings.sys_flags |= SETTINGS_SYS_FLAGS_PS2_MODE;
+    uint8_t flags = settings.sys_flags & ~SETTINGS_SYS_FLAGS_BOOT_MODE;
+    if (mode == MODE_PS2)
+        flags |= SETTINGS_SYS_FLAGS_PS2_MODE;
+    if (flags != settings.sys_flags) {
+        settings.sys_flags = flags;
+        SETTINGS_UPDATE_FIELD(sys_flags);
     }
-    SETTINGS_UPDATE_FIELD(sys_flags);
 }
 
 bool settings_get_ps1_autoboot(void) {

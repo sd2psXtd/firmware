@@ -4,7 +4,7 @@
 
 ## USB Modes
 
-The **USB Mode** submenu offers **Normal** (normal operation with CDC serial), **PS3** (Sony PS3 Memory Card Adaptor emulation), and **Mass** (microSD mass storage). Normal and PS3 persist through the `MCA` setting. Mass is temporary: ejecting restores the selected normal profile, and reboots never retain Mass.
+The **USB Mode** submenu offers **Normal** (normal operation with CDC serial), **PS3** (Sony PS3 Memory Card Adaptor emulation), **DevLink** (on firmware built with [DevLink](devlink.md)), and **Mass** (microSD mass storage). Normal, PS3 and DevLink persist through the `USBMode` setting. Mass is temporary: ejecting restores the selected normal profile, and reboots never retain Mass.
 
 <img src="images/gui/menu-usb-mode.png" width="256" alt="USB Mode menu with Normal, PS3 and Mass">
 
@@ -37,15 +37,15 @@ card up
 card down
 set card <idx> [channel <idx>]
 set game <id> [channel <idx>]
-set mode <ps1|ps2|mca|mass>
+set mode <ps1|ps2|normal|mca|mass>
 set mode devlink [ps1|ps2]
 set variant <retail|proto|conquest|arcade>
 ```
 
-`reset bl` resets to the bootloader. `reset dev` restarts the firmware. Card, channel, and game commands affect the currently active mode. Setting a PS2 variant also switches the device to PS2 mode. `set mode devlink` enters the developer-only [DevLink Mode](devlink.md), which adds a second USB serial port for DevLink data and stays set until `set mode ps1` or `set mode ps2`.
+`reset bl` resets to the bootloader. `reset dev` restarts the firmware. Card, channel, and game commands affect the currently active mode. `ps1` and `ps2` set the Boot Mode; `normal`, `mca`, `mass` and `devlink` set the USB Mode. Setting a PS2 variant also switches the device to PS2 mode. On firmware built with DevLink support, `set mode devlink` selects the [DevLink](devlink.md) USB mode, which adds a second USB serial port for DevLink data and stays set until `set mode normal` or `set mode mca`.
 
 ## General: USB PS3 Memory Card Adaptor Emulation
 
 **PS3 MCA** mode presents the currently selected PS1 or PS2 card over USB as a Sony PS3 Memory Card Adaptor, allowing compatible software to access the emulated card. Select the card and channel using the device controls, and select PS1 or PS2 mode as appropriate.
 
-Select **USB Mode → PS3** for adaptor emulation or **USB Mode → Normal** for normal operation. These correspond to `MCA=ON` and `MCA=OFF` in the `[General]` section of the settings file. The serial command interface is unavailable while PS3 MCA mode is enabled.
+Select **USB Mode → PS3** for adaptor emulation or **USB Mode → Normal** for normal operation. These correspond to `USBMode=PS3` and `USBMode=Normal` in the `[General]` section of the settings file. The serial command interface is unavailable while PS3 MCA mode is enabled.
