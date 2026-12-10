@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.5.2 - 2026-11-25
+
+### Fixes
+
+- Fixed USB serial startup so the port can connect while the memory card is loading (#136).
+- Restored automatic WinUSB driver binding for `picotool` reboot on Windows in USB serial and mass storage modes (#136).
+- Improved USB detection at startup and gave hosts time to detect the disconnect when switching USB profiles (#136).
+- Protected flash writes from interrupts when installing a PS2 CIV key or a custom boot splash (#136).
+
+## 1.5.1 - 2026-11-20
 
 ### Features
 
@@ -14,6 +23,7 @@
 - Fixed the PS1 backend pause and teardown lifecycle, and released the PS2 backend when entering USB mass storage (#132).
 - Fixed PS1 page writes with a bad checksum or truncated data changing the card, and the order of PS1 reads and writes (#132).
 - Fixed the reserved byte in the PS1 MMCE reset reply.
+- Fixed MCA mode losing replies after the PS3 reopens the adapter (for example when leaving and re-entering the XMB memory card screen), which could hide the card and freeze the XMB for about 5 seconds (#128).
 
 ### Changed behavior
 

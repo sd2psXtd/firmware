@@ -6,7 +6,7 @@
 #include "bridge.h"
 #include "cdc.h"
 #include "devlink/link.h"
-#include "mca_device.h"
+#include "usb_session.h"
 #include "settings.h"
 #include "tusb.h"
 

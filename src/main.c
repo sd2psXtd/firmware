@@ -19,7 +19,7 @@
 #include "pico/time.h"
 #include "sd.h"
 #include "settings.h"
-#include "usb/mca_device.h"
+#include "usb/usb_session.h"
 #include "usb/usb_storage.h"
 #if WITH_PSRAM
 #include "psram/psram.h"
@@ -150,8 +150,11 @@ int main() {
         const run_mode_t *mode = select_run_mode(usb_session_get_mode());
         QPRINTF("Starting %s mode...\n", mode->name);
 
-        mode->init();
+        /* Enumerate as early as possible. Class requests are only handled
+         * from usb_session_poll(), i.e. after mode->init() has finished (SD
+         * handover for mass storage, card backend for MCA). */
         usb_session_start();
+        mode->init();
         while (true) {
             usb_session_poll();
             debug_task();
