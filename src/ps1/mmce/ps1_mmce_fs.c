@@ -541,7 +541,10 @@ static bool fs_read_sectors_next_block(void) {
     bool full_block = got == wanted && result == PS1_MMCE_FS_RESULT_OK;
     fs_op_data.bytes_read += got;
     if (!full_block) {
-        fs_op_data.result = result == PS1_MMCE_FS_RESULT_OK ? PS1_MMCE_FS_RESULT_EOF : result;
+        /* The first sector is in range (checked at begin), so RANGE here is
+           the lead-out: the readable prefix ends with EOF. */
+        fs_op_data.result = result == PS1_MMCE_FS_RESULT_OK || result == PS1_MMCE_FS_RESULT_RANGE
+                                ? PS1_MMCE_FS_RESULT_EOF : result;
     }
     fs_publish_read_buffer(head, got, full_block);
     fs_op_data.head_idx = (uint8_t)((head + 1U) % PS1_MMCE_FS_BUFFER_COUNT);
