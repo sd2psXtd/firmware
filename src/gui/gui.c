@@ -493,14 +493,17 @@ static void evt_scr_main(lv_event_t *event) {
                         case INPUT_KEY_ENTER: key = INPUT_KEY_NEXT; break;
                     }
                 }
-                if (settings_get_mode(true) == MODE_PS1) {
+                /* DevLink emulates no card: a switch queued here would only run
+                   once card emulation starts again. */
+                bool card_emulated = settings_get_usb_mode(true) != USB_MODE_DEVLINK;
+                if (card_emulated && settings_get_mode(true) == MODE_PS1) {
                     switch (key) {
                         case INPUT_KEY_PREV: ps1_mmce_prev_ch(true); break;
                         case INPUT_KEY_NEXT: ps1_mmce_next_ch(true); break;
                         case INPUT_KEY_BACK: ps1_mmce_prev_idx(true); break;
                         case INPUT_KEY_ENTER: ps1_mmce_next_idx(true); break;
                     }
-                } else if (settings_get_mode(true) == MODE_PS2) {
+                } else if (card_emulated && settings_get_mode(true) == MODE_PS2) {
                     switch (key) {
                         case INPUT_KEY_PREV: ps2_mmceman_prev_ch(true); break;
                         case INPUT_KEY_NEXT: ps2_mmceman_next_ch(true); break;

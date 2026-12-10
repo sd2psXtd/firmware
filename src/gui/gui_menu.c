@@ -428,8 +428,8 @@ static const char *splash_reset(void) {
     return splash_reset_default() ? "Default splash\nrestored" : "Already default";
 }
 
-static action_page_t civ_action = {civ_prompt, "Deploying...", gui_menu_deploy_civ};
-static action_page_t splash_action = {splash_prompt, "Resetting...", splash_reset};
+static action_page_t civ_action = {.prompt = civ_prompt, .busy = "Deploying...", .run = gui_menu_deploy_civ};
+static action_page_t splash_action = {.prompt = splash_prompt, .busy = "Resetting...", .run = splash_reset};
 
 static void evt_switch_mode(lv_event_t *event) {
     uint8_t mode = (intptr_t)event->user_data;
@@ -649,8 +649,6 @@ void gui_menu_create(lv_obj_t *screen) {
     /* Page titles live in the menu's fixed header so they stay visible while a page scrolls.
      * Header plus five 10px rows fill the 62px menu exactly, so no row shows partially. */
     lv_obj_set_style_pad_bottom(ui_menu_get_main_header(menu), 3, 0);
-
-    lv_obj_t *cont;
 
     /* display config */
     lv_obj_t *display_page = ui_menu_subpage_create(menu, "Display");
