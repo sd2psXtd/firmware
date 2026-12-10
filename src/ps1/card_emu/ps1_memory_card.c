@@ -4,6 +4,7 @@
 #include "ps1_mc_data_interface.h"
 #include "ps1_mc_internal.h"
 #include "ps1/mmce/ps1_mmce.h"
+#include "ps1/ps1_cardman.h"
 #include "ps1/mmce/ps1_mmce_fs.h"
 #include "ps1/mmce/ps1_mmce_fs_commands.h"
 #include "string.h"
@@ -217,6 +218,30 @@ static void __time_critical_func(mc_mmce_set_game_id)(void) {
     ps1_mmce_set_gameid(game_id);
 }
 
+/* 0x26: the active card image's base name (e.g. "Card1-1", "SLUS-00003-1",
+   "BootCard-1") as length N (strlen + 1) and N bytes, NUL last. Built by
+   hand: this runs from RAM between bus bytes. */
+static void __time_critical_func(mc_mmce_get_card_name)(void) {
+    char name[64];
+    uint8_t length = 0, _;
+    const char* folder = ps1_cardman_get_state() == PS1_CM_STATE_BOOT ? "BootCard" : ps1_cardman_get_folder_name();
+    int channel = ps1_cardman_get_channel();
+    while (folder[length] && length < sizeof(name) - 8U) {
+        name[length] = folder[length];
+        ++length;
+    }
+    name[length++] = '-';
+    if (channel >= 10)
+        name[length++] = (char)('0' + (channel / 10) % 10);
+    name[length++] = (char)('0' + channel % 10);
+    name[length] = '\0';
+    respondOrNextCmd(0x00);                  receiveOrNextCmd(&_);
+    respondOrNextCmd((uint8_t)(length + 1U)); receiveOrNextCmd(&_);
+    for (uint8_t i = 0; i <= length; ++i) {
+        respondOrNextCmd((uint8_t)name[i]); receiveOrNextCmd(&_);
+    }
+}
+
 static void __time_critical_func(mc_mmce_prev_channel)(void) {
     uint8_t _;
     respondOrNextCmd(0x00);   receiveOrNextCmd(&_);
@@ -395,6 +420,7 @@ static void __time_critical_func(mc_main_loop)(void) {
                 case 0x23: mc_mmce_next_channel(); break;
                 case 0x24: mc_mmce_prev_index(); break;
                 case 0x25: mc_mmce_next_index(); break;
+                case 0x26: mc_mmce_get_card_name(); break;
                 case 0x27: mc_mmce_reset(); break;
                 case 0x28: ps1_mmce_fs_command(); break;
                 case 'B': mc_cmd_read(true); break;
