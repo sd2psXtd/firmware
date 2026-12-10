@@ -1,4 +1,5 @@
 #include "ps1/card_emu/ps1_memory_card.c"
+#include "ps1_cardman_fixture.h"
 #include <assert.h>
 #include <string.h>
 

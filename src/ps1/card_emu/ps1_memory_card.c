@@ -11,6 +11,7 @@
 #include <settings.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdatomic.h>
 
 #include "config.h"
 #include "debug.h"
@@ -32,8 +33,9 @@ static uint8_t* curr_page = NULL;
 static bool ps2_multitap = false;
 
 volatile bool ps1_card_active = false;
-volatile int ps1_mc_exit_request, ps1_mc_reset;
-static volatile int mc_exit_response, mc_enter_request, mc_enter_response;
+volatile int ps1_mc_reset;
+atomic_bool ps1_mc_exit_request;
+static atomic_bool mc_exit_response, mc_enter_request, mc_enter_response;
 
 static ps1_memory_card_backend_t* ps1_card_backend = NULL;
 static bool backend_mode;
@@ -382,7 +384,7 @@ static void mc_read_controller(void) {
 static void __time_critical_func(mc_main_loop)(void) {
     flag = 8;
 
-    while (1) {
+    while (!atomic_load_explicit(&ps1_mc_exit_request, memory_order_relaxed)) {
         uint8_t ch = 0x00;
 
         uint8_t received = ps1_card_backend->receive_first(&ch);
@@ -449,12 +451,15 @@ static void __time_critical_func(mc_main_loop)(void) {
 
 static void __no_inline_not_in_flash_func(mc_main)(void) {
     while (1) {
-        while (!mc_enter_request)
+        while (!atomic_load_explicit(&mc_enter_request, memory_order_acquire))
         {}
         ps1_card_backend->reset();
         ps1_card_backend->startup();
-        mc_enter_response = 1;
+        atomic_store_explicit(&mc_enter_response, true, memory_order_release);
         mc_main_loop();
+        /* Cancellation checks in the transport do not need a barrier.
+           Acquire once here before consulting Core 0's mode selection. */
+        (void)atomic_load_explicit(&ps1_mc_exit_request, memory_order_acquire);
         /* Card switches and mode exits discard staged FS sessions. Ordinary
            SEL boundaries between parameter and poll transfers do not. */
         ps1_mmce_fs_commands_abort();
@@ -469,7 +474,7 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
             log(LOG_TRACE, "Mode or USB profile changed, exiting memcard core\n");
             return;
         } else {
-            mc_exit_response = 1;
+            atomic_store_explicit(&mc_exit_response, true, memory_order_release);
             log(LOG_TRACE, "Card worker paused for re-entry\n");
         }
     }
@@ -487,7 +492,7 @@ void ps1_memory_card_main(void) {
     mc_main();
     ps1_card_backend->deinit();
     log(LOG_TRACE, "Secondary core exit!\n");
-    mc_exit_response = 1;
+    atomic_store_explicit(&mc_exit_response, true, memory_order_release);
 }
 static int memcard_running;
 
@@ -495,10 +500,11 @@ void ps1_memory_card_exit(void) {
     if (!memcard_running)
         return;
 
-    ps1_mc_exit_request = 1;
-    while (!mc_exit_response)
+    atomic_store_explicit(&ps1_mc_exit_request, true, memory_order_release);
+    while (!atomic_load_explicit(&mc_exit_response, memory_order_acquire))
     {}
-    ps1_mc_exit_request = mc_exit_response = 0;
+    atomic_store_explicit(&mc_exit_response, false, memory_order_relaxed);
+    atomic_store_explicit(&ps1_mc_exit_request, false, memory_order_relaxed);
     memcard_running = 0;
 }
 
@@ -506,9 +512,10 @@ void ps1_memory_card_enter(void) {
     if (memcard_running)
         return;
 
-    mc_enter_request = 1;
-    while (!mc_enter_response)
+    atomic_store_explicit(&mc_enter_request, true, memory_order_release);
+    while (!atomic_load_explicit(&mc_enter_response, memory_order_acquire))
     {}
-    mc_enter_request = mc_enter_response = 0;
+    atomic_store_explicit(&mc_enter_request, false, memory_order_relaxed);
+    atomic_store_explicit(&mc_enter_response, false, memory_order_relaxed);
     memcard_running = 1;
 }

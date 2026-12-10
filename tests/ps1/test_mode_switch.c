@@ -26,7 +26,8 @@
 #undef log
 
 volatile bool ps1_card_active, ps2_card_active;
-volatile int ps1_mc_reset, ps1_mc_exit_request, ps2_mc_exit_request;
+volatile int ps1_mc_reset, ps2_mc_exit_request;
+atomic_bool ps1_mc_exit_request;
 volatile bool mmceman_tx_queued, mmceman_timeout_detected;
 volatile uint8_t mmceman_tx_byte;
 void (*mmceman_callback)(void);

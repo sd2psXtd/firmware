@@ -84,6 +84,52 @@ static uint32_t read_stream(int operation, uint8_t handle, int64_t offset, uint3
 }
 static uint8_t pattern(uint32_t sector, uint32_t i) { return (uint8_t)(sector * 7 + i); }
 
+static void check_switch_cleanup(void) {
+    reset();
+    strcpy(op->path[0], "g.mmcd");
+    assert(run(PS1_MMCE_FS_OP_OPEN_FILE) == PS1_MMCE_FS_RESULT_OK);
+    uint8_t handle = op->handle;
+    ps1_mmce_fs_mark_handle_delivered(handle);
+    reset();
+    op->handle = handle;
+    op->length = (PS1_MMCE_FS_BUFFER_COUNT + 1) * PS1_MMCE_FS_BLOCK_SIZE;
+    ps1_mmce_fs_signal_operation(PS1_MMCE_FS_OP_READ);
+    ps1_mmce_fs_run();
+    assert(op->bytes_read == PS1_MMCE_FS_BUFFER_COUNT * PS1_MMCE_FS_BLOCK_SIZE);
+    assert(!ps1_mmce_fs_idle() && ps1_mmce_fs_can_switch_card());
+    ps1_mmce_fs_abort(); /* Core 1 exits without another POLL. */
+    ps1_mmce_fs_reset();
+    assert(ps1_mmce_fs_is_ready() && op->bytes_read == 0 && sd_test_open_files == 0);
+
+    strcpy(op->path[0], "accepted.bin");
+    op->flags = 0x0A; /* read/write + create */
+    assert(run(PS1_MMCE_FS_OP_OPEN_FILE) == PS1_MMCE_FS_RESULT_OK);
+    handle = op->handle;
+    ps1_mmce_fs_mark_handle_delivered(handle);
+    const uint8_t payload[] = {7, 8, 9};
+    reset();
+    op->handle = handle;
+    op->length = sizeof(payload);
+    op->buffer_length[0] = sizeof(payload);
+    memcpy(op->buffer[0], payload, sizeof(payload));
+    ps1_mmce_fs_signal_operation(PS1_MMCE_FS_OP_WRITE);
+    assert(!ps1_mmce_fs_can_switch_card());
+    ps1_mmce_fs_abort(); /* Exit raced with publication of the write. */
+    ps1_mmce_fs_reset();
+    assert(ps1_mmce_fs_is_ready() && sd_test_open_files == 0);
+
+    strcpy(op->path[0], "accepted.bin");
+    assert(run(PS1_MMCE_FS_OP_OPEN_FILE) == PS1_MMCE_FS_RESULT_OK);
+    handle = op->handle;
+    ps1_mmce_fs_mark_handle_delivered(handle);
+    uint8_t readback[sizeof(payload)];
+    int result;
+    assert(read_stream(PS1_MMCE_FS_OP_READ, handle, 0, sizeof(readback), 0,
+                       readback, &result) == sizeof(readback));
+    assert(result == PS1_MMCE_FS_RESULT_OK && memcmp(readback, payload, sizeof(payload)) == 0);
+    assert(close_op(PS1_MMCE_FS_OP_CLOSE_FILE, handle) == 0 && sd_test_open_files == 0);
+}
+
 int main(void) {
     ps1_mmce_fs_init();
     op = ps1_mmce_fs_get_op_data();
@@ -180,6 +226,7 @@ int main(void) {
     assert(open_blob(d, "XAPI", 0, &w) == PS1_MMCE_FS_RESULT_NOT_FOUND);
     assert(close_op(PS1_MMCE_FS_OP_CLOSE_DISC, d) == 0);
     assert(sd_test_open_files == 0);
+    check_switch_cleanup();
     puts("mmce image tests passed");
     return 0;
 }

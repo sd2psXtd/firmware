@@ -148,7 +148,7 @@ static void ps1_pio_deinit(void) {
 
 static uint8_t __time_critical_func(ps1_pio_receive_mc)(uint8_t *cmd) {
     while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm) && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm))  {
-        if (ps1_mc_exit_request)
+        if (atomic_load_explicit(&ps1_mc_exit_request, memory_order_relaxed))
             return PS1_RECEIVE_EXIT;
         if (ps1_mc_reset)
             return PS1_RECEIVE_RESET;
@@ -159,7 +159,7 @@ static uint8_t __time_critical_func(ps1_pio_receive_mc)(uint8_t *cmd) {
 
 static uint8_t __time_critical_func(ps1_pio_receive_cntrl)(uint8_t *cmd) {
     while (pio_sm_is_rx_fifo_empty(pio0, cntrl_reader.sm) && pio_sm_is_rx_fifo_empty(pio0, cntrl_reader.sm))  {
-        if (ps1_mc_exit_request)
+        if (atomic_load_explicit(&ps1_mc_exit_request, memory_order_relaxed))
             return PS1_RECEIVE_EXIT;
         if (ps1_mc_reset)
             return PS1_RECEIVE_RESET;
@@ -170,7 +170,7 @@ static uint8_t __time_critical_func(ps1_pio_receive_cntrl)(uint8_t *cmd) {
 
 static uint8_t __time_critical_func(ps1_pio_receive_first)(uint8_t *cmd) {
     while (!ps1_mc_reset && !ps1_mc_reset && !ps1_mc_reset && !ps1_mc_reset && !ps1_mc_reset) {
-        if (ps1_mc_exit_request)
+        if (atomic_load_explicit(&ps1_mc_exit_request, memory_order_relaxed))
             return PS1_RECEIVE_EXIT;
     }
     ps1_mc_reset = 0;
@@ -198,11 +198,11 @@ static void __time_critical_func(ps1_pio_mmce_fast_ack)(void) {
  * this core: the check and the push are atomic with respect to it. */
 static void __time_critical_func(ps1_pio_respond)(uint8_t ch) {
     while (pio_sm_is_tx_fifo_full(pio0, dat_writer.sm)) {
-        if (!ps1_card_active)
+        if (!ps1_card_active || atomic_load_explicit(&ps1_mc_exit_request, memory_order_relaxed))
             return;
     }
     uint32_t irq = save_and_disable_interrupts();
-    if (ps1_card_active)
+    if (ps1_card_active && !atomic_load_explicit(&ps1_mc_exit_request, memory_order_relaxed))
         pio_sm_put(pio0, dat_writer.sm, ~ch & 0xFF);
     restore_interrupts(irq);
 }

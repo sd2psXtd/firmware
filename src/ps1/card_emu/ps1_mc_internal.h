@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 
 typedef struct {
     /**
@@ -42,5 +43,8 @@ typedef struct {
 
 enum { PS1_RECEIVE_RESET, PS1_RECEIVE_EXIT, PS1_RECEIVE_OK };
 
-extern volatile int ps1_mc_reset, ps1_mc_exit_request;
+extern volatile int ps1_mc_reset;
+/* Backends poll for cancellation. The worker acquires the request before
+   reading the mode and profile that Core 0 published before requesting exit. */
+extern atomic_bool ps1_mc_exit_request;
 extern volatile bool ps1_card_active;

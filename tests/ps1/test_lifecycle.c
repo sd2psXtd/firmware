@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #include "ps1/card_emu/ps1_memory_card.c"
+#include "ps1_cardman_fixture.h"
 
 static atomic_uint initialized, started, stopped, deinitialized;
 static atomic_uint fs_aborted;

@@ -95,7 +95,7 @@ void ps1_mmce_task(void) {
         && !input_is_any_down()
         && (ps1_cardman_needs_update())
         && ps1_card_backend_get()->idle()
-        && ps1_mmce_fs_idle()) {
+        && ps1_mmce_fs_can_switch_card()) {
 
         ps1_memory_card_exit();
         ps1_mc_data_interface_flush();

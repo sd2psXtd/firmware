@@ -144,8 +144,11 @@ extern critical_section_t ps1_mmce_fs_crit;
 
 // Core 0
 bool ps1_mmce_fs_idle(void);
+/* Workers streaming reads can be cancelled once the transport has stopped. */
+bool ps1_mmce_fs_can_switch_card(void);
 void ps1_mmce_fs_init(void);
 void ps1_mmce_fs_run(void);
+/* Core 1 must have stopped publishing commands before reset. */
 void ps1_mmce_fs_reset(void);
 
 // Core 1

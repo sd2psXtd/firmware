@@ -17,7 +17,7 @@ static void finish(void) {
 
 static uint8_t receive_first(uint8_t *byte) {
     finish();
-    while (!ps1_mc_exit_request) {
+    while (!atomic_load_explicit(&ps1_mc_exit_request, memory_order_relaxed)) {
         if (mca_bridge_begin(&mca_bridge)) {
             ps1_card_active = true;
             mca_bridge_respond(&mca_bridge, 0xff);
@@ -29,7 +29,7 @@ static uint8_t receive_first(uint8_t *byte) {
 }
 
 static uint8_t receive(uint8_t *byte) {
-    if (ps1_mc_exit_request)
+    if (atomic_load_explicit(&ps1_mc_exit_request, memory_order_relaxed))
         return PS1_RECEIVE_EXIT;
     return mca_bridge_receive(&mca_bridge, byte) ? PS1_RECEIVE_OK : PS1_RECEIVE_RESET;
 }

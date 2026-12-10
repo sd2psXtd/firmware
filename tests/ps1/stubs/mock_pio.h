@@ -39,6 +39,8 @@ static bool irq_enabled;
 static uint32_t gpio_events, claimed, enabled_sms, released_sms;
 static unsigned programs, next_offset;
 static uint mock_pc[4], mock_y[4];
+static bool (*mock_tx_fifo_full)(void);
+static unsigned mock_tx_fifo_writes;
 static unsigned get_core_num(void) { return 1; }
 static void check_gpio_param(uint gpio) { assert(gpio < NUM_BANK0_GPIOS); }
 static void gpio_set_dir(uint pin, bool output) { (void)pin; (void)output; }
@@ -111,8 +113,17 @@ static bool pio_sm_is_rx_fifo_empty(int pio, uint sm) { (void)pio; (void)sm; ret
 static bool pio_sm_is_tx_fifo_empty(int pio, uint sm) { (void)pio; (void)sm; return true; }
 static uint32_t pio_sm_get(int pio, uint sm) { (void)pio; (void)sm; return 0; }
 static void pio_sm_put_blocking(int pio, uint sm, uint32_t word) { (void)pio; (void)sm; (void)word; }
-static bool pio_sm_is_tx_fifo_full(int pio, uint sm) { (void)pio; (void)sm; return false; }
-static void pio_sm_put(int pio, uint sm, uint32_t word) { (void)pio; (void)sm; (void)word; }
+static bool pio_sm_is_tx_fifo_full(int pio, uint sm) {
+    (void)pio;
+    (void)sm;
+    return mock_tx_fifo_full && mock_tx_fifo_full();
+}
+static void pio_sm_put(int pio, uint sm, uint32_t word) {
+    (void)pio;
+    (void)sm;
+    (void)word;
+    ++mock_tx_fifo_writes;
+}
 static uint32_t save_and_disable_interrupts(void) { return 0; }
 static void restore_interrupts(uint32_t status) { (void)status; }
 

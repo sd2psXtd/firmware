@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -49,7 +50,7 @@ typedef struct {
 
 /* Core 0 owns storage execution; Core 1 prepares requests and consumes results. */
 static volatile ps1_mmce_fs_op_data_t fs_op_data;
-static volatile uint32_t fs_operation;
+static _Atomic uint32_t fs_operation;
 static volatile bool fs_abort_request;
 static volatile bool fs_abort_in_progress;
 /* An aborted staged read must not leave the delivered handle at an
@@ -995,10 +996,10 @@ static void fs_process_abort(void) {
     fs_close_undelivered_handles();
 
     fs_disc_stream_started = false;
-    if (fs_operation != PS1_MMCE_FS_OP_NONE) {
+    if (!ps1_mmce_fs_idle()) {
         fs_clear_buffer_states();
         fs_op_data.result = PS1_MMCE_FS_RESULT_INTERNAL;
-        fs_operation = PS1_MMCE_FS_OP_NONE;
+        atomic_store_explicit(&fs_operation, PS1_MMCE_FS_OP_NONE, memory_order_release);
     }
     __atomic_store_n(&fs_abort_in_progress, false, __ATOMIC_RELEASE);
 }
@@ -1101,12 +1102,13 @@ static bool fs_execute_operation(uint32_t operation) {
 
 void ps1_mmce_fs_run(void) {
     bool aborted = __atomic_exchange_n(&fs_abort_request, false, __ATOMIC_ACQ_REL);
+    uint32_t operation = atomic_load_explicit(&fs_operation, memory_order_acquire);
     if (aborted) {
         fs_ra_drop();
         fs_process_abort();
-    } else if (fs_operation != PS1_MMCE_FS_OP_NONE) {
-        if (fs_execute_operation(fs_operation)) {
-            fs_operation = PS1_MMCE_FS_OP_NONE;
+    } else if (operation != PS1_MMCE_FS_OP_NONE) {
+        if (fs_execute_operation(operation)) {
+            atomic_store_explicit(&fs_operation, PS1_MMCE_FS_OP_NONE, memory_order_release);
         }
     } else if (fs_ra.handle != 0U || __atomic_load_n(&fs_ra.kill, __ATOMIC_SEQ_CST)) {
         fs_ra_task();
@@ -1114,14 +1116,20 @@ void ps1_mmce_fs_run(void) {
 }
 
 bool ps1_mmce_fs_idle(void) {
-    return fs_operation == PS1_MMCE_FS_OP_NONE;
+    return atomic_load_explicit(&fs_operation, memory_order_acquire) == PS1_MMCE_FS_OP_NONE;
+}
+
+bool ps1_mmce_fs_can_switch_card(void) {
+    uint32_t operation = atomic_load_explicit(&fs_operation, memory_order_acquire);
+    return operation == PS1_MMCE_FS_OP_NONE ||
+           operation == PS1_MMCE_FS_OP_READ || operation == PS1_MMCE_FS_OP_READ_SECTORS;
 }
 
 static void fs_reset_operation_state(void) {
     __atomic_store_n(&fs_abort_request, false, __ATOMIC_RELEASE);
     __atomic_store_n(&fs_abort_in_progress, false, __ATOMIC_RELEASE);
     __atomic_store_n(&fs_read_origin_valid, false, __ATOMIC_RELEASE);
-    fs_operation = PS1_MMCE_FS_OP_NONE;
+    atomic_store_explicit(&fs_operation, PS1_MMCE_FS_OP_NONE, memory_order_release);
 }
 
 void ps1_mmce_fs_init(void) {
@@ -1154,6 +1162,13 @@ void ps1_mmce_fs_init(void) {
 }
 
 void ps1_mmce_fs_reset(void) {
+    /* A complete write block may have arrived between the switch check
+       and the worker's exit acknowledgement. Commit it before closing. */
+    if (atomic_load_explicit(&fs_operation, memory_order_acquire) == PS1_MMCE_FS_OP_WRITE &&
+        fs_op_data.buffer_length[0] != 0U) {
+        fs_write_file();
+    }
+    fs_disc_stream_started = false;
     fs_ra_setup();
     fs_close_all_handles();
     memset((void*)&fs_op_data, 0, sizeof(fs_op_data));
@@ -1162,12 +1177,12 @@ void ps1_mmce_fs_reset(void) {
 
 // Core 1
 bool ps1_mmce_fs_is_ready(void) {
-    return !__atomic_load_n(&fs_abort_in_progress, __ATOMIC_ACQUIRE) && fs_operation == PS1_MMCE_FS_OP_NONE;
+    return !__atomic_load_n(&fs_abort_in_progress, __ATOMIC_ACQUIRE) && ps1_mmce_fs_idle();
 }
 
 void ps1_mmce_fs_signal_operation(int op) {
     __atomic_store_n(&fs_read_origin_valid, false, __ATOMIC_RELEASE);
-    fs_operation = (uint32_t)op;
+    atomic_store_explicit(&fs_operation, (uint32_t)op, memory_order_release);
 }
 
 void __time_critical_func(ps1_mmce_fs_abort)(void) {
