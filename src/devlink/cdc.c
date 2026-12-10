@@ -19,67 +19,38 @@
  *
  * The backlog lives in the PSRAM (8 MB, 32768 packets) where available,
  * one DMA transfer per slot (tiny or split transfers are avoided); a PSRAM
- * transfer that does not complete ends the backlog. Builds without PSRAM
+ * transfer that does not complete restarts the device. Builds without PSRAM
  * keep 32 packets in the borrowed card buffer (shared.h).
  */
 #include "shared.h"
 
 #define SLOT_SIZE 256u
 #if WITH_PSRAM
-#define RAM_SLOTS 0u  /* no RAM fallback: a PSRAM failure ends the backlog */
+#include "psram/psram.h"
+#define BACKLOG_SLOTS ((8u << 20) / SLOT_SIZE)
+#define PSRAM_TIMEOUT_US 2000u
 #else
-#define RAM_SLOTS 32u /* in the borrowed card buffer */
+#define BACKLOG_SLOTS 32u /* in the borrowed card buffer */
 #define backlog_ram ((uint8_t (*)[SLOT_SIZE])(void *)(DL_SHARED + DL_SHARED_BACKLOG_OFFSET))
-_Static_assert(RAM_SLOTS * SLOT_SIZE <= DL_SHARED_USED - DL_SHARED_BACKLOG_OFFSET, "backlog");
+_Static_assert(BACKLOG_SLOTS * SLOT_SIZE <= DL_SHARED_USED - DL_SHARED_BACKLOG_OFFSET, "backlog");
 #endif
 static uint8_t slot_buffer[SLOT_SIZE] __attribute__((aligned(4)));
 
+static void slot_write(uint32_t slot, uint8_t *data) {
 #if WITH_PSRAM
-#include "psram/psram.h"
-#define PSRAM_SLOTS ((8u << 20) / SLOT_SIZE)
-#define PSRAM_TIMEOUT_US 2000u
-
-static bool psram_finish(void) {
-    return psram_wait_for_dma_timeout(PSRAM_TIMEOUT_US);
-}
-#endif
-
-static struct {
-    bool psram;
-    uint32_t slots;
-} store = {false, RAM_SLOTS};
-
-static void store_init(void) {
-#if WITH_PSRAM
-    store.psram = true;
-    store.slots = PSRAM_SLOTS;
-#else
-    store.psram = false;
-    store.slots = RAM_SLOTS;
-#endif
-}
-
-static bool slot_write(uint32_t slot, const uint8_t *data) {
-#if WITH_PSRAM
-    if (!store.psram)
-        return false;
-    psram_write_dma(slot * SLOT_SIZE, (void *)data, SLOT_SIZE, NULL);
-    return psram_finish();
+    psram_write_dma(slot * SLOT_SIZE, data, SLOT_SIZE, NULL);
+    psram_wait_for_dma_or_reboot(PSRAM_TIMEOUT_US);
 #else
     memcpy(backlog_ram[slot], data, SLOT_SIZE);
-    return true;
 #endif
 }
 
-static bool slot_read(uint32_t slot, uint8_t *data) {
+static void slot_read(uint32_t slot, uint8_t *data) {
 #if WITH_PSRAM
-    if (!store.psram)
-        return false;
     psram_read_dma(slot * SLOT_SIZE, data, SLOT_SIZE, NULL);
-    return psram_finish();
+    psram_wait_for_dma_or_reboot(PSRAM_TIMEOUT_US);
 #else
     memcpy(data, backlog_ram[slot], SLOT_SIZE);
-    return true;
 #endif
 }
 
@@ -90,7 +61,7 @@ static struct {
     uint32_t session;
     uint16_t rx_max;
     uint32_t head, tail;     /* backlog packet counts, wrap at 2^32 */
-    uint32_t dropped;        /* backlog packets dropped (full or lost) */
+    uint32_t dropped;        /* backlog packets dropped when full */
     dl_usb_decoder decoder;
     dl_usb_record incoming;
     bool rx_pending;
@@ -98,40 +69,21 @@ static struct {
     size_t written, length;
 } cdc;
 
-/* A PSRAM failure empties and ends the backlog. */
-static void store_failed(void) {
-    cdc.dropped += cdc.head - cdc.tail;
-    cdc.head = cdc.tail = 0;
-    store.psram = false;
-    store.slots = RAM_SLOTS;
-}
-
 static void backlog_put(const dl_usb_record *record) {
-    if (!store.slots) {
-        ++cdc.dropped;
-        return;
-    }
-    if (cdc.head - cdc.tail == store.slots) {
+    if (cdc.head - cdc.tail == BACKLOG_SLOTS) {
         ++cdc.tail; /* drop the oldest packet */
         ++cdc.dropped;
     }
     slot_buffer[0] = (uint8_t)record->length;
     memcpy(slot_buffer + 1, record->payload, record->length);
-    if (!slot_write(cdc.head % store.slots, slot_buffer)) {
-        store_failed();
-        ++cdc.dropped;
-        return;
-    }
+    slot_write(cdc.head % BACKLOG_SLOTS, slot_buffer);
     ++cdc.head;
 }
 
 static bool backlog_get(dl_usb_record *record) {
     if (cdc.head == cdc.tail)
         return false;
-    if (!slot_read(cdc.tail % store.slots, slot_buffer)) {
-        store_failed();
-        return false;
-    }
+    slot_read(cdc.tail % BACKLOG_SLOTS, slot_buffer);
     ++cdc.tail;
     record->kind = DL_USB_DATA;
     record->length = slot_buffer[0];
@@ -141,7 +93,6 @@ static bool backlog_get(dl_usb_record *record) {
 
 void devlink_cdc_init(void) {
     memset(&cdc, 0, sizeof(cdc));
-    store_init();
 }
 
 static void set_connected(bool connected) {

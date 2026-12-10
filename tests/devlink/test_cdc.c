@@ -146,12 +146,13 @@ int main(void) {
     drain();
     assert(received_count == 5 && received[4].payload[0] == 0x43);
 
-    /* A new console session keeps the connection: LINK, then traffic. */
+    /* The USB port stays open across console link down and link up. */
     assert(dl_link_start(&launcher, 22));
     exchanges(&launcher, 3);
     drain();
-    assert(received_count == 6);
-    check_link(5, true, 22);
+    assert(received_count == 7);
+    check_link(5, false, 0);
+    check_link(6, true, 22);
     host_send(0x44);
     drain();
     exchanges(&launcher, 3);

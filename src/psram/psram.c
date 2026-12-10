@@ -6,6 +6,7 @@
 #include "pio_qspi.h"
 #include "hardware/timer.h"
 #include "hardware/dma.h"
+#include "hardware/watchdog.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -105,18 +106,27 @@ inline void psram_wait_for_dma() {
     dma_channel_wait_for_finish_blocking(PIO_SPI_DMA_RX_DATA_CHAN);
 }
 
-bool psram_wait_for_dma_timeout(uint32_t timeout_us) {
-    /* Also waits for the completion interrupt: it clears the driver's busy
-       flag, which the next transfer polls with interrupts disabled. */
-    uint32_t start = time_us_32();
-    while (dma_channel_is_busy(PIO_SPI_DMA_TX_CMD_CHAN) || dma_channel_is_busy(PIO_SPI_DMA_RX_CMD_CHAN) ||
+static bool psram_dma_pending(void) {
+    /* The completion IRQ releases CS and clears the driver's busy flag. */
+    return dma_channel_is_busy(PIO_SPI_DMA_TX_CMD_CHAN) || dma_channel_is_busy(PIO_SPI_DMA_RX_CMD_CHAN) ||
            dma_channel_is_busy(PIO_SPI_DMA_TX_DATA_CHAN) || dma_channel_is_busy(PIO_SPI_DMA_RX_DATA_CHAN) ||
-           pio_qspi_dma_active()) {
-        if (time_us_32() - start >= timeout_us)
-            return false;
+           pio_qspi_dma_active();
+}
+
+void psram_wait_for_dma_or_reboot(uint32_t timeout_us) {
+    uint32_t start = time_us_32();
+    while (psram_dma_pending()) {
+        if (time_us_32() - start >= timeout_us) {
+            if (!psram_dma_pending())
+                return;
+            /* The DMA can still own the caller's buffer and the QSPI
+               state machine. Reset both before another session can use it. */
+            watchdog_reboot(0, 0, 0);
+            while (true)
+                tight_loop_contents();
+        }
         tight_loop_contents();
     }
-    return true;
 }
 
 static void psram_run_tests(void) {

@@ -97,10 +97,11 @@ int main(void)
     exchange();
     assert(dl_link_take(&console, payload, sizeof(payload)) == 1 && payload[0] == 42);
 
-    /* A new console session: a LINK record, stale host input is dropped. */
+    /* A new console session ends the old link and drops stale host input. */
     assert(dl_link_start(&console, 2));
     exchange();
     exchange();
+    assert(take(&record, DL_USB_LINK) && record.payload[0] == 0 && link_session(&record) == 0);
     assert(take(&record, DL_USB_LINK) && record.payload[0] == 1 && link_session(&record) == 2);
     assert(dl_bridge_usb_submit(1, &input));
     exchange();

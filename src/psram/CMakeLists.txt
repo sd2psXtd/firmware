@@ -7,6 +7,7 @@ target_include_directories(psram PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(psram PRIVATE 
                         hardware_pio 
                         hardware_dma 
+                        hardware_watchdog
                         sd2psx_common 
                         )
 
