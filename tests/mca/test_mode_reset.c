@@ -199,7 +199,7 @@ int main(void) {
     assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK);
     assert(settings_get_usb_mode(false) == USB_MODE_MCA);
     assert(!settings_get_devlink_ps2());
-    settings_set_devlink_ps2(true);
+    settings_set_devlink_mode(true);
     settings_init();
     assert(settings_get_mode(true) == MODE_DEVLINK && settings_get_devlink_ps2());
     settings_set_mode(MODE_TEMP_PS1);

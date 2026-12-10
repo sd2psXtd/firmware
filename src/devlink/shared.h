@@ -8,7 +8,7 @@
  * buffers instead of taking RAM of their own: bigmem (the PS2 dirty map,
  * 34 KiB) on PSRAM builds, the PS1 card buffer (128 KiB) otherwise.
  * Layout: bridge queues, then (builds without PSRAM) the console backlog.
- * dl_shared_release() zeroes the area again when DevLink Mode ends, so the
+ * dl_bridge_release() zeroes the area again when DevLink Mode ends, so the
  * card modes find it as after boot.
  */
 #if WITH_PSRAM

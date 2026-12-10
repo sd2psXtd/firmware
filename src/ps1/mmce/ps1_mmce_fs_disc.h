@@ -28,7 +28,6 @@ void ps1_mmce_fs_disc_init(void);
    not an image or an unknown version; INVALID: damaged). */
 ps1_mmce_fs_result_t ps1_mmce_fs_disc_mount(const char* physical);
 void ps1_mmce_fs_disc_unmount(void);
-bool ps1_mmce_fs_disc_mounted(void);
 
 /* Core 0. Prepare a sector stream (lba, count sectors, format) and fill one
    ring block. Returns the number of bytes copied into block (<= capacity);

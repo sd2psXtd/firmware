@@ -538,13 +538,6 @@ void settings_set_devlink_mode(bool ps2) {
     }
 }
 
-void settings_set_devlink_ps2(bool ps2) {
-    if (ps2 != settings_get_devlink_ps2()) {
-        settings.sys_flags ^= SETTINGS_SYS_FLAGS_DEVLINK_PS2;
-        SETTINGS_UPDATE_FIELD(sys_flags);
-    }
-}
-
 bool settings_get_mca_enabled(void) {
     return (settings.sys_flags & SETTINGS_SYS_FLAGS_MCA_ENABLED) != 0;
 }

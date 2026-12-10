@@ -61,7 +61,6 @@ void settings_set_usb_mode(int mode);
 int settings_get_mode(bool current);
 void settings_set_mode(int mode);
 bool settings_get_devlink_ps2(void);
-void settings_set_devlink_ps2(bool ps2);
 void settings_set_devlink_mode(bool ps2);
 bool settings_get_mca_enabled(void);
 void settings_set_mca_enabled(bool enabled);

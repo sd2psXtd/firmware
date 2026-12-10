@@ -1,4 +1,3 @@
-#include "hardware/timer.h"
 #include "pico.h"
 #include "pico/multicore.h"
 #include "ps1_mc_data_interface.h"
@@ -18,8 +17,6 @@
 #include "ps1/card_emu/ps1_memory_card.h"
 #include "ps1_card_backend.h"
 
-static uint64_t us_startup;
-
 #if LOG_LEVEL_PS1_MC == 0
     #define log(x...)
 #else
@@ -27,7 +24,6 @@ static uint64_t us_startup;
 #endif
 
 
-static uint64_t us_startup;
 static uint8_t flag;
 static uint8_t* curr_page = NULL;
 static bool ps2_multitap = false;
@@ -488,7 +484,6 @@ void ps1_memory_card_main(void) {
     ps1_card_backend = ps1_card_backend_get();
     ps1_card_backend->init();
 
-    us_startup = time_us_64();
     mc_main();
     ps1_card_backend->deinit();
     log(LOG_TRACE, "Secondary core exit!\n");

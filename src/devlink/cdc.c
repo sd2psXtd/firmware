@@ -61,7 +61,6 @@ static struct {
     uint32_t session;
     uint16_t rx_max;
     uint32_t head, tail;     /* backlog packet counts, wrap at 2^32 */
-    uint32_t dropped;        /* backlog packets dropped when full */
     dl_usb_decoder decoder;
     dl_usb_record incoming;
     bool rx_pending;
@@ -70,10 +69,8 @@ static struct {
 } cdc;
 
 static void backlog_put(const dl_usb_record *record) {
-    if (cdc.head - cdc.tail == BACKLOG_SLOTS) {
+    if (cdc.head - cdc.tail == BACKLOG_SLOTS)
         ++cdc.tail; /* drop the oldest packet */
-        ++cdc.dropped;
-    }
     slot_buffer[0] = (uint8_t)record->length;
     memcpy(slot_buffer + 1, record->payload, record->length);
     slot_write(cdc.head % BACKLOG_SLOTS, slot_buffer);

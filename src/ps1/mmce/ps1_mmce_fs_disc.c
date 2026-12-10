@@ -67,10 +67,6 @@ uint16_t ps1_mmce_fs_disc_format_size(uint8_t format) {
     }
 }
 
-bool ps1_mmce_fs_disc_mounted(void) {
-    return mounted;
-}
-
 void ps1_mmce_fs_disc_unmount(void) {
     if (disc.fd >= 0) {
         sd_close(disc.fd);

@@ -450,8 +450,6 @@ static void gui_tick(void) {
         lv_tick_inc(diff_ms);
         delay = lv_timer_handler();
         gui_menu_collect();
-    } else {
-        // log(LOG_TRACE, "%s delay %u not reached\n", __func__, delay);
     }
 }
 
