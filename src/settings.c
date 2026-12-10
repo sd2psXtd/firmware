@@ -316,6 +316,9 @@ static void settings_reset(void) {
 }
 
 void settings_load_sd(void) {
+    // Guard: If SD is not initialized and device is in DevLink mode, do not attempt to load settings from SD card.
+    if (!sd_is_initialized() && settings_get_mode(true) == MODE_DEVLINK)
+        return;
     if (sd_exists(settings_path)) {
         settings_deserialize();
     } else {

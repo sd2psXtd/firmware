@@ -78,6 +78,9 @@ static void debug_task(void) {
 
 int main() {
     int mhz = 240;
+    void (*mode_init)(void);
+    bool (*mode_task)(void);
+    void (*mode_deinit)(void);
     input_init();
     update_flash_capacity();
     check_bootloader_reset();
@@ -116,19 +119,13 @@ int main() {
     led_init();
 #endif
 
-    if (settings_get_mode(false) == MODE_DEVLINK)
-        sd_init_optional();
-    else
-        sd_init();
+    sd_init(settings_get_mode(true) != MODE_DEVLINK);
 
     while (1) {
-        /* Load the SD settings before choosing the mode, USB identity, and
-         * memory-card backend for this session. Keep the per-session reload
-         * so settings changed on SD are observed after every mode switch. */
-        if (settings_get_mode(true) != MODE_DEVLINK ||
-            settings_get_usb_mode(true) == USB_MODE_MASS)
-            sd_init();
-        settings_load_sd();
+        // Only reload settings file if not in USB Mass mode
+        if (settings_get_usb_mode(true) != USB_MODE_MASS) {
+            settings_load_sd();
+        }
         usb_session_prepare();
         int usb_mode = usb_session_get_mode();
 #if WITH_PSRAM
@@ -137,9 +134,7 @@ int main() {
             psram_ready = true;
         }
 #endif
-        void (*mode_init)(void);
-        bool (*mode_task)(void);
-        void (*mode_deinit)(void);
+
         if (usb_mode == USB_MODE_MASS) {
             QPRINTF("Starting USB storage mode...\n");
             mode_init = usb_storage_init;

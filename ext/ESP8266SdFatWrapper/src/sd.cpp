@@ -26,7 +26,7 @@ static SdFat sd;
 static File files[NUM_FILES + 1];
 static bool initialized = false;
 
-static void initialize_sd(bool required) {
+void sd_init(bool required) {
     if (!initialized) {
         SD_PERIPH.setRX(SD_MISO);
         SD_PERIPH.setTX(SD_MOSI);
@@ -38,20 +38,7 @@ static void initialize_sd(bool required) {
 
 
         int ret = sd.begin(SdSpiConfig(SD_CS, DEDICATED_SPI, SD_BAUD, &SD_PERIPH));
-/*
-        cid_t cid;
-        if (sd.card()->readCID(&cid)) {
-            DPRINTF("SD Card CID:\n");
-            DPRINTF(" Manufacturer ID: 0x%02X\n", cid.mid);
-            DPRINTF(" OEM ID: %.2s\n", cid.oid);
-            DPRINTF(" Product: %.5s\n", cid.pnm);
-            DPRINTF(" Revision: %d.%d\n", cid.prv_n, cid.prv_m);
-            DPRINTF(" Serial number: 0x%08X\n", cid.psn);
-            DPRINTF(" Manufacturing date: %02d/%04d\n",
-                cid.mdt_month, 2000 + ((cid.mdt_year_high << 4) | cid.mdt_year_low));
-        } else {
-            DPRINTF("failed to read CID\n");
-        }*/
+
         if (ret != 1) {
             if (!required)
                 return;
@@ -80,8 +67,6 @@ static void initialize_sd(bool required) {
     }
 }
 
-extern "C" void sd_init(void) { initialize_sd(true); }
-extern "C" void sd_init_optional(void) { initialize_sd(false); }
 extern "C" bool sd_is_initialized(void) { return initialized; }
 
 /* Exclusive block access, as used by FlipperMCE MMCE SD mode. Core 0 only. */
