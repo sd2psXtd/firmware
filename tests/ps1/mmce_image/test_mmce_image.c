@@ -129,6 +129,14 @@ static void check_switch_cleanup(void) {
     uint8_t a, b;
     uint32_t lba;
     assert(ps1_mmce_fs_disc_toc(0, &a, &b, &lba) == 0 && a == 1 && b == 2 && lba == 50);
+    /* CLOSE_ALL releases the file and the disc, e.g. those of a crashed client. */
+    reset();
+    assert(run(PS1_MMCE_FS_OP_CLOSE_ALL) == PS1_MMCE_FS_RESULT_OK && sd_test_open_files == 0);
+    assert(seek(handle, 0, SEEK_CUR, &position) == PS1_MMCE_FS_RESULT_BAD_HANDLE);
+    assert(ps1_mmce_fs_disc_toc(0, &a, &b, &lba) != 0);
+    reset();
+    assert(run(PS1_MMCE_FS_OP_CLOSE_ALL) == PS1_MMCE_FS_RESULT_OK);
+    assert(open_disc("g.mmcd", &disc) == 0);
     /* Leaving PS1 mode closes everything. */
     ps1_mmce_fs_reset();
     assert(ps1_mmce_fs_is_ready() && sd_test_open_files == 0);

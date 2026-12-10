@@ -21,6 +21,10 @@ typedef enum {
     /* Resumes a staged command that answered BUSY in a previous transfer. */
     PS1_MMCE_FS_CMD_POLL = 0x0D,
     PS1_MMCE_FS_CMD_ABORT = 0x0E,
+    /* Reserved byte, framed as CLOSE_FILE: closes every file, directory and
+       disc handle, e.g. those a crashed client left open. Older firmware
+       answers the reserved header byte with 0xFF (unknown command). */
+    PS1_MMCE_FS_CMD_CLOSE_ALL = 0x0F,
     /* Disc image commands, experimental (ps1-mmce/doc/ps1-mmce-disc.md). */
     PS1_MMCE_FS_CMD_OPEN_DISC = 0x10,
     PS1_MMCE_FS_CMD_GET_TOC = 0x11,

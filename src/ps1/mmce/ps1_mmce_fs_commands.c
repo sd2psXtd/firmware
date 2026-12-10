@@ -421,6 +421,7 @@ static void __time_critical_func(fs_cmd_close)(ps1_mmce_fs_command_t command, fs
                 fs_start_operation(command, FS_STAGE_RESULT,
                                    command == PS1_MMCE_FS_CMD_CLOSE_DIR    ? PS1_MMCE_FS_OP_CLOSE_DIR
                                    : command == PS1_MMCE_FS_CMD_CLOSE_DISC ? PS1_MMCE_FS_OP_CLOSE_DISC
+                                   : command == PS1_MMCE_FS_CMD_CLOSE_ALL  ? PS1_MMCE_FS_OP_CLOSE_ALL
                                                                            : PS1_MMCE_FS_OP_CLOSE_FILE);
             }
         }
@@ -1166,7 +1167,8 @@ static inline __attribute__((always_inline)) void __time_critical_func(fs_dispat
         case PS1_MMCE_FS_CMD_OPEN_FILE:
         case PS1_MMCE_FS_CMD_OPEN_DIR: fs_cmd_open(command, phase); break;
         case PS1_MMCE_FS_CMD_CLOSE_FILE:
-        case PS1_MMCE_FS_CMD_CLOSE_DIR: fs_cmd_close(command, phase); break;
+        case PS1_MMCE_FS_CMD_CLOSE_DIR:
+        case PS1_MMCE_FS_CMD_CLOSE_ALL: fs_cmd_close(command, phase); break;
         case PS1_MMCE_FS_CMD_READ_FILE: fs_cmd_read(phase); break;
         case PS1_MMCE_FS_CMD_WRITE_FILE: fs_cmd_write(phase); break;
         case PS1_MMCE_FS_CMD_SEEK_FILE: fs_cmd_seek(phase); break;
@@ -1222,8 +1224,7 @@ void __time_critical_func(ps1_mmce_fs_command)(void) {
         }
     } else {
         fs_abort_issued = false;
-        if (subcommand > PS1_MMCE_FS_CMD_GET_SUBQ_AT ||
-            (subcommand > PS1_MMCE_FS_CMD_POLL && subcommand < PS1_MMCE_FS_CMD_OPEN_DISC)) {
+        if (subcommand > PS1_MMCE_FS_CMD_GET_SUBQ_AT) {
             /* Invalid command */
             ps1_mmce_fs_commands_abort();
             respondOrNextCmd(0xFF);

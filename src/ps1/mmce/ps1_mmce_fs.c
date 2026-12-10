@@ -176,11 +176,16 @@ static ps1_mmce_fs_result_t fs_close_handle(fs_handle_t* handle) {
     return result;
 }
 
-static void fs_close_all_handles(void) {
+/* Returns IO_ERROR if a file failed to sync; every handle is released anyway. */
+static ps1_mmce_fs_result_t fs_close_all_handles(void) {
+    ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
     fs_close_views(false);
     for (uint8_t i = 0U; i < PS1_MMCE_FS_MAX_HANDLES; ++i) {
-        fs_close_handle(&fs_handles[i]);
+        if (fs_close_handle(&fs_handles[i]) != PS1_MMCE_FS_RESULT_OK) {
+            result = PS1_MMCE_FS_RESULT_IO_ERROR;
+        }
     }
+    return result;
 }
 
 /* Closes handles that were published but never delivered to the client. They
@@ -377,6 +382,12 @@ static void fs_close_delivered_handle(fs_handle_type_t type) {
 
 static void fs_close_file(void) {
     fs_close_delivered_handle(FS_HANDLE_FILE);
+}
+
+/* CLOSE_ALL: a client starting up drops whatever an earlier one left open. */
+static void fs_close_all(void) {
+    fs_ra_drop();
+    fs_op_data.result = fs_close_all_handles();
 }
 
 /* ---- Disc image commands (experimental) ---- */
@@ -1095,6 +1106,7 @@ static bool fs_execute_operation(uint32_t operation) {
         case PS1_MMCE_FS_OP_READ_SECTORS: complete = fs_fill_sector_ring(); break;
         case PS1_MMCE_FS_OP_READ_AT: fs_read_at_reposition(); break;
         case PS1_MMCE_FS_OP_OPEN_BLOB: fs_open_blob(); break;
+        case PS1_MMCE_FS_OP_CLOSE_ALL: fs_close_all(); break;
         default: complete = false; break;
     }
     return complete;

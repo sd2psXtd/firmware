@@ -16,6 +16,7 @@ capability version and byte framing.
 | Part | Commands | Status |
 |---|---|---|
 | Core filesystem | `00`–`0E` | Stable |
+| Close all handles (CLOSE_ALL) | `0F` | Stable, optional for clients |
 | Positionless read (READ_AT) | `14` | Stable, optional for clients |
 | Fast ACK request | reserved header byte `A5` | Stable, optional for clients |
 | Disc images | `10`–`13`, `15`–`17` | **Experimental** |
@@ -43,6 +44,10 @@ and game ID commands) keeps the client's open files, directories and mounted
 disc. A transfer in progress at the switch fails; an interrupted read rewinds
 to where it started, so the client can retry it. Leaving PS1 mode closes all
 handles.
+
+A console reset does not restart the card either, so handles stay open after
+it. A client can send CLOSE_ALL (`0F`) when it starts, to release whatever an
+earlier program left open.
 
 ## Source
 
