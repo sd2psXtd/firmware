@@ -75,14 +75,75 @@ static const uint8_t display_dim_delays[] = {20, 0, 10, 60};
 _Static_assert(sizeof(settings_t) == 24, "unexpected padding in the settings structure");
 
 static settings_t settings;
+/* The settings.ini values as of the last read or write; flash at boot. */
 static serialized_settings_t serialized_settings;
 static int tempmode;
 static int temp_usb_mode;
+/* Modes picked without a card, even unchanged: they override settings.ini. */
 static uint8_t mode_selected_without_sd;
 static const char settings_path[] = "/.sd2psx/settings.ini";
 
 static void settings_update_part(void *settings_ptr, uint32_t sz);
-static void settings_serialize(void);
+static void settings_serialize(bool force);
+
+static serialized_settings_t settings_capture(void) {
+    return (serialized_settings_t){
+        .ps2_flags = settings.ps2_flags,
+        .ps1_flags = settings.ps1_flags,
+        .sys_flags = settings.sys_flags,
+        .ps2_cardsize = settings.ps2_cardsize,
+        .ps2_variant = settings.ps2_variant,
+        .ps1_maxcardidx = settings.ps1_maxcardidx,
+        .ps2_maxcardidx = settings.ps2_maxcardidx,
+        .ps1_maxchannels = settings.ps1_maxchannels,
+        .ps2_maxchannels = settings.ps2_maxchannels,
+    };
+}
+
+static void settings_apply(const serialized_settings_t *values) {
+    settings.ps2_flags = values->ps2_flags;
+    settings.ps1_flags = values->ps1_flags;
+    settings.sys_flags = values->sys_flags;
+    settings.ps2_cardsize = values->ps2_cardsize;
+    settings.ps2_variant = values->ps2_variant;
+    settings.ps1_maxcardidx = values->ps1_maxcardidx;
+    settings.ps2_maxcardidx = values->ps2_maxcardidx;
+    settings.ps1_maxchannels = values->ps1_maxchannels;
+    settings.ps2_maxchannels = values->ps2_maxchannels;
+}
+
+static bool settings_ini_equal(const serialized_settings_t *a, const serialized_settings_t *b) {
+    return a->ps2_flags == b->ps2_flags && a->ps1_flags == b->ps1_flags &&
+           ((a->sys_flags ^ b->sys_flags) & ~SETTINGS_SYS_FLAGS_FLASH_ONLY) == 0 &&
+           a->ps2_cardsize == b->ps2_cardsize && a->ps2_variant == b->ps2_variant &&
+           a->ps1_maxcardidx == b->ps1_maxcardidx && a->ps2_maxcardidx == b->ps2_maxcardidx &&
+           a->ps1_maxchannels == b->ps1_maxchannels && a->ps2_maxchannels == b->ps2_maxchannels;
+}
+
+/* Values changed since settings.ini was last in sync were changed without a
+   card: they keep their flash value over the file's. Flag bytes merge per bit. */
+static void settings_keep_unsynced(serialized_settings_t *loaded, const serialized_settings_t *current) {
+    const serialized_settings_t *synced = &serialized_settings;
+    #define KEEP_BITS(field, extra) do { \
+        uint8_t keep = (uint8_t)((current->field ^ synced->field) | (extra)); \
+        loaded->field = (uint8_t)((loaded->field & ~keep) | (current->field & keep)); \
+    } while (0)
+    #define KEEP_VALUE(field) do { \
+        if (current->field != synced->field) \
+            loaded->field = current->field; \
+    } while (0)
+    KEEP_BITS(ps2_flags, 0);
+    KEEP_BITS(ps1_flags, 0);
+    KEEP_BITS(sys_flags, mode_selected_without_sd);
+    KEEP_VALUE(ps2_cardsize);
+    KEEP_VALUE(ps2_variant);
+    KEEP_VALUE(ps1_maxcardidx);
+    KEEP_VALUE(ps2_maxcardidx);
+    KEEP_VALUE(ps1_maxchannels);
+    KEEP_VALUE(ps2_maxchannels);
+    #undef KEEP_BITS
+    #undef KEEP_VALUE
+}
 
 static int parse_card_configuration(void *user, const char *section, const char *name, const char *value) {
     serialized_settings_t* _s = user;
@@ -185,58 +246,37 @@ static int parse_card_configuration(void *user, const char *section, const char 
 
 static void settings_deserialize(void) {
     int fd = sd_open(settings_path, O_RDONLY);
+    if (fd < 0)
+        return;
 
-    if (fd >= 0) {
+    /* Keys missing from the file keep the current values. */
+    serialized_settings_t current = settings_capture();
+    serialized_settings_t loaded = current;
+    ini_parse_sd_file(fd, parse_card_configuration, &loaded);
+    sd_close(fd);
 
-        serialized_settings_t newSettings = {.ps2_flags = settings.ps2_flags,
-                                             .sys_flags = settings.sys_flags,
-                                             .ps2_cardsize = settings.ps2_cardsize,
-                                             .ps2_variant = settings.ps2_variant,
-                                             .ps1_flags = settings.ps1_flags,
-                                             .ps1_maxcardidx = settings.ps1_maxcardidx,
-                                             .ps2_maxcardidx = settings.ps2_maxcardidx,
-                                             .ps1_maxchannels = settings.ps1_maxchannels,
-                                             .ps2_maxchannels = settings.ps2_maxchannels};
-        serialized_settings = newSettings;
-        ini_parse_sd_file(fd, parse_card_configuration, &newSettings);
-        sd_close(fd);
-        /* A mode chosen before this card mounted takes precedence for this
-           boot. Import the rest of the INI without rewriting it on mount. */
-        newSettings.sys_flags = (newSettings.sys_flags & ~mode_selected_without_sd) |
-                                (settings.sys_flags & mode_selected_without_sd);
-        if (memcmp(&newSettings, &serialized_settings, sizeof(serialized_settings))) {
-            QPRINTF("Updating settings from ini\n");
-            serialized_settings      = newSettings;
-            settings.sys_flags       = newSettings.sys_flags;
-            settings.ps2_flags       = newSettings.ps2_flags;
-            settings.ps2_cardsize    = newSettings.ps2_cardsize;
-            settings.ps2_variant     = newSettings.ps2_variant;
-            settings.ps1_flags       = newSettings.ps1_flags;
-            settings.ps1_maxcardidx  = newSettings.ps1_maxcardidx;
-            settings.ps2_maxcardidx  = newSettings.ps2_maxcardidx;
-            settings.ps1_maxchannels = newSettings.ps1_maxchannels;
-            settings.ps2_maxchannels = newSettings.ps2_maxchannels;
-
-            settings_update_part(&settings, sizeof(settings));
-        }
+    serialized_settings_t merged = loaded;
+    settings_keep_unsynced(&merged, &current);
+    mode_selected_without_sd = 0;
+    /* Now in sync with the file; writing below adds any kept values to it. */
+    serialized_settings = loaded;
+    if (memcmp(&merged, &current, sizeof(merged))) {
+        QPRINTF("Updating settings from ini\n");
+        settings_apply(&merged);
+        settings_update_part(&settings, sizeof(settings));
+    } else {
+        settings_serialize(false);
     }
 }
 
-static void settings_serialize(void) {
+static void settings_serialize(bool force) {
     if (!sd_is_initialized())
         return;
 
     int fd;
-    // Only serialize if required
-    if (serialized_settings.ps1_maxcardidx == settings.ps1_maxcardidx &&
-        serialized_settings.ps2_maxcardidx == settings.ps2_maxcardidx &&
-        serialized_settings.ps2_cardsize == settings.ps2_cardsize &&
-        serialized_settings.ps2_flags == settings.ps2_flags &&
-        ((serialized_settings.sys_flags ^ settings.sys_flags) & ~SETTINGS_SYS_FLAGS_FLASH_ONLY) == 0 &&
-        serialized_settings.ps2_variant == settings.ps2_variant &&
-        serialized_settings.ps1_flags == settings.ps1_flags) {
+    serialized_settings_t current = settings_capture();
+    if (!force && settings_ini_equal(&serialized_settings, &current))
         return;
-    }
 
     if (!sd_exists("/.sd2psx/")) {
         sd_mkdir("/.sd2psx/");
@@ -301,13 +341,7 @@ static void settings_serialize(void) {
 
         sd_close(fd);
     }
-    serialized_settings.sys_flags       = settings.sys_flags;
-    serialized_settings.ps2_flags       = settings.ps2_flags;
-    serialized_settings.ps2_cardsize    = settings.ps2_cardsize;
-    serialized_settings.ps2_variant     = settings.ps2_variant;
-    serialized_settings.ps1_flags       = settings.ps1_flags;
-    serialized_settings.ps1_maxcardidx  = settings.ps1_maxcardidx;
-    serialized_settings.ps2_maxcardidx  = settings.ps2_maxcardidx;
+    serialized_settings = current;
 }
 
 static void settings_reset(void) {
@@ -335,11 +369,10 @@ void settings_prepare_session(void) {
         sd_init(usb_mode != USB_MODE_DEVLINK);
     if (usb_mode == USB_MODE_MASS || !sd_is_initialized())
         return;
-    if (sd_exists(settings_path)) {
+    if (sd_exists(settings_path))
         settings_deserialize();
-    } else {
-        settings_serialize();
-    }
+    else
+        settings_serialize(true);
 }
 
 void settings_init(void) {
@@ -363,6 +396,8 @@ void settings_init(void) {
 
     tempmode = settings_get_mode(false);
     temp_usb_mode = USB_MODE_UART;
+    /* Assume settings.ini matches flash until a card says otherwise. */
+    serialized_settings = settings_capture();
 }
 
 static void settings_update_part(void *settings_ptr, uint32_t sz) {
@@ -371,7 +406,7 @@ static void settings_update_part(void *settings_ptr, uint32_t sz) {
     wear_leveling_write((uint8_t*)settings_ptr - (uint8_t*)&settings, settings_ptr, sz);
     if (multicore_lockout_victim_is_initialized(1))
         multicore_lockout_end_blocking();
-    settings_serialize();
+    settings_serialize(false);
 }
 
 

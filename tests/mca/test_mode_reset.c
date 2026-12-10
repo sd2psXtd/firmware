@@ -18,9 +18,24 @@ static unsigned default_card_switches;
 static unsigned settings_writes;
 static bool sd_mounted = true, sd_inserted = true;
 static unsigned sd_mount_attempts, sd_fatal_count, ini_reads, ini_writes;
-static const char *ini_mode, *ini_usb, *ini_mca;
 static char written_ini[4096];
 static size_t written_ini_length;
+static const char *ini_mode, *ini_usb, *ini_mca;
+/* Parse what the firmware last wrote instead of the fixed keys above. */
+static bool ini_follows_writes;
+
+/* An edit made to settings.ini on a computer: replace the last occurrence. */
+static void ini_edit(const char *old, const char *new) {
+    char *at = NULL;
+    for (char *next = strstr(written_ini, old); next; next = strstr(next + 1, old))
+        at = next;
+    assert(at && strlen(written_ini) - strlen(old) + strlen(new) < sizeof(written_ini));
+    char tail[sizeof(written_ini)];
+    strcpy(tail, at + strlen(old));
+    strcpy(at, new);
+    strcat(at, tail);
+    written_ini_length = strlen(written_ini);
+}
 
 void fatal(int error, const char *format, ...) {
     (void)error;
@@ -69,6 +84,20 @@ int ini_parse_sd_file(int fd, ini_handler handler, void *user) {
     (void)fd;
     assert(sd_mounted);
     ++ini_reads;
+    if (ini_follows_writes) {
+        char copy[sizeof(written_ini)], section[16] = "";
+        strcpy(copy, written_ini);
+        for (char *line = strtok(copy, "\n"); line; line = strtok(NULL, "\n")) {
+            char *equals = strchr(line, '=');
+            if (line[0] == '[') {
+                snprintf(section, sizeof(section), "%.*s", (int)strlen(line) - 2, line + 1);
+            } else if (equals) {
+                *equals = '\0';
+                handler(user, section, line, equals + 1);
+            }
+        }
+        return 0;
+    }
     if (ini_mode)
         handler(user, "General", "Mode", ini_mode);
     if (ini_usb)
@@ -113,6 +142,7 @@ void ps1_memory_card_enter(void) {}
 void ps1_mc_data_interface_flush(void) {}
 bool ps1_mmce_fs_can_switch_card(void) { return true; }
 void ps1_mmce_fs_reset(void) {}
+void ps1_mmce_fs_card_switch(void) {}
 static bool backend_idle(void) { return true; }
 ps1_memory_card_backend_t *ps1_card_backend_get(void) {
     static ps1_memory_card_backend_t backend = {
@@ -221,18 +251,22 @@ static void check_ini_import(void) {
     ini_usb = ini_mca = NULL;
 }
 
-/* DevLink does not need the SD card. Leaving it mounts the card, and a USB
-   mode chosen before that overrides the INI for this boot. */
+/* DevLink does not need the SD card. Settings changed without it, including
+   leaving DevLink, override settings.ini once a card mounts and are written
+   to it; everything else is still imported from the file. */
 static void check_late_mount(int usb_mode) {
     load_persistent_usb_mode(MODE_PS1, USB_MODE_DEVLINK);
-    ini_usb = "DevLink";
+    ini_follows_writes = true;
+    ini_edit("MaxChannels=8\n", "MaxChannels=12\n");  /* the [PS2] key */
     sd_mount_attempts = sd_fatal_count = ini_reads = ini_writes = 0;
     sd_mounted = sd_inserted = false;
+    settings_init();
     settings_prepare_session();
     assert(sd_mount_attempts == 1 && sd_fatal_count == 0 && ini_reads == 0);
 
     /* Selecting DevLink's bus keeps it running without the card. */
     settings_set_mode(MODE_PS2);
+    settings_set_ps2_cardsize(16);
     settings_prepare_session();
     assert(sd_mount_attempts == 2 && sd_fatal_count == 0);
     assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK);
@@ -244,23 +278,38 @@ static void check_late_mount(int usb_mode) {
     sd_inserted = true;
     settings_prepare_session();
     assert(sd_mount_attempts == 4 && sd_mounted);
+    int saved_usb_mode = usb_mode == USB_MODE_MASS ? USB_MODE_DEVLINK : usb_mode;
     if (usb_mode == USB_MODE_MASS) {
+        /* Mass leaves the card to the host; the next session imports it. */
         assert(settings_get_usb_mode(true) == USB_MODE_MASS && ini_reads == 0);
         settings_set_usb_mode(settings_get_usb_mode(false));
         settings_prepare_session();
-        assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK);
-    } else {
-        settings_prepare_session();
-        assert(settings_get_usb_mode(true) == usb_mode && ini_reads == 2);
     }
+    assert(ini_reads == 1 && settings_get_usb_mode(true) == saved_usb_mode);
+    /* Other keys still come from the file. */
     assert(settings_get_mode(true) == MODE_PS2 && settings_get_ps2_maxchannels() == 12);
-    assert(sd_mount_attempts == 4 && ini_writes == 0);
+    assert(settings_get_ps2_cardsize() == 16);
+    assert(strstr(written_ini, "Mode=PS2\n") && strstr(written_ini, "CardSize=16\n"));
+    assert(strstr(written_ini, saved_usb_mode == USB_MODE_MCA ? "USBMode=PS3\n" :
+                               saved_usb_mode == USB_MODE_UART ? "USBMode=Normal\n" : "USBMode=DevLink\n"));
 
-    /* A regular cold boot still honors the INI's USB mode. */
+    /* Once written, a cold boot reads the same choices back. */
     settings_init();
     settings_prepare_session();
-    assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK && sd_mount_attempts == 4);
-    ini_usb = NULL;
+    assert(settings_get_usb_mode(true) == saved_usb_mode && settings_get_mode(true) == MODE_PS2);
+    assert(settings_get_ps2_cardsize() == 16 && settings_get_ps2_maxchannels() == 12);
+    ini_follows_writes = false;
+}
+
+/* Without changes made in between, a mounted card's settings.ini wins. */
+static void check_ini_wins_when_synced(void) {
+    load_persistent_usb_mode(MODE_PS1, USB_MODE_UART);
+    ini_usb = "DevLink";
+    ini_mode = "PS2";
+    settings_init();
+    settings_prepare_session();
+    assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK && settings_get_mode(true) == MODE_PS2);
+    ini_usb = ini_mode = NULL;
 }
 
 #else
@@ -341,6 +390,7 @@ int main(void) {
     check_late_mount(USB_MODE_UART);
     check_late_mount(USB_MODE_MCA);
     check_late_mount(USB_MODE_MASS);
+    check_ini_wins_when_synced();
 #else
     check_disabled_devlink();
 #endif
