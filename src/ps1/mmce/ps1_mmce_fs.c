@@ -285,10 +285,24 @@ static ps1_mmce_fs_result_t fs_validate_open_file_path(char* physical, size_t ca
     return result;
 }
 
+/* A path to create whose parent directory does not exist is NOT_FOUND,
+   not an I/O failure. */
+static bool fs_parent_missing(const char* physical) {
+    char parent[PS1_MMCE_FS_PHYSICAL_PATH_MAX];
+    const char* slash = strrchr(physical, '/');
+    size_t length = slash ? (size_t)(slash - physical) : 0U;
+    if (length == 0U || length >= sizeof(parent)) {
+        return false; /* the root */
+    }
+    memcpy(parent, physical, length);
+    parent[length] = '\0';
+    return sd_exists(parent) == 0;
+}
+
 static ps1_mmce_fs_result_t fs_validate_open_file_existence(const char* physical) {
     bool exists = sd_exists(physical) != 0;
     ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
-    if (!exists && (fs_op_data.flags & PS1_MMCE_FS_OPEN_CREATE) == 0U) {
+    if (!exists && ((fs_op_data.flags & PS1_MMCE_FS_OPEN_CREATE) == 0U || fs_parent_missing(physical))) {
         result = PS1_MMCE_FS_RESULT_NOT_FOUND;
     } else if (exists && (fs_op_data.flags & PS1_MMCE_FS_OPEN_EXCLUSIVE) != 0U) {
         result = PS1_MMCE_FS_RESULT_EXISTS;
@@ -815,6 +829,8 @@ static void fs_create_directory(void) {
         result = PS1_MMCE_FS_RESULT_NAME_TOO_LONG;
     } else if (sd_exists(physical)) {
         result = PS1_MMCE_FS_RESULT_EXISTS;
+    } else if (fs_parent_missing(physical)) {
+        result = PS1_MMCE_FS_RESULT_NOT_FOUND;
     } else {
         result = sd_mkdir(physical) == 0 ? PS1_MMCE_FS_RESULT_OK : PS1_MMCE_FS_RESULT_IO_ERROR;
     }
@@ -888,6 +904,8 @@ static void fs_rename(void) {
         result = PS1_MMCE_FS_RESULT_NOT_FOUND;
     } else if (sd_exists(destination)) {
         result = PS1_MMCE_FS_RESULT_EXISTS;
+    } else if (fs_parent_missing(destination)) {
+        result = PS1_MMCE_FS_RESULT_NOT_FOUND;
     } else if (fs_path_is_open(source) || fs_path_is_open(destination)) {
         result = PS1_MMCE_FS_RESULT_ACCESS;
     } else {
