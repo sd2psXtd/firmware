@@ -12,7 +12,7 @@
 #include "sd.h"
 #include "ini.h"
 
-static uint8_t saved_settings[24];
+static uint8_t saved_settings[512];
 static bool mca_profile;
 static unsigned default_card_switches;
 static unsigned settings_writes;
@@ -111,8 +111,8 @@ int ini_parse_sd_file(int fd, ini_handler handler, void *user) {
 /* settings_init reads the same persisted structure used by settings.c. */
 wear_leveling_status_t wear_leveling_init(void) { return WEAR_LEVELING_SUCCESS; }
 wear_leveling_status_t wear_leveling_read(uint32_t address, void *value, size_t length) {
-    assert(address == 0 && length == sizeof(saved_settings));
-    memcpy(value, saved_settings, length);
+    assert(address + length <= sizeof(saved_settings));
+    memcpy(value, saved_settings + address, length);
     return WEAR_LEVELING_SUCCESS;
 }
 
@@ -270,6 +270,12 @@ static void check_late_mount(int usb_mode) {
     settings_prepare_session();
     assert(sd_mount_attempts == 2 && sd_fatal_count == 0);
     assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK);
+
+    /* A power cycle before the card mounts keeps what changed without it. */
+    settings_init();
+    settings_prepare_session();
+    assert(sd_mount_attempts == 3 && sd_fatal_count == 0);
+    sd_mount_attempts = 2;
 
     settings_set_usb_mode(usb_mode);
     settings_prepare_session();

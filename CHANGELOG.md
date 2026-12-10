@@ -13,7 +13,7 @@
 
 ### Fixes
 
-- Settings changed while no SD card is mounted are now kept and written to `settings.ini` when the card mounts, instead of being overwritten by the file.
+- Settings changed while no SD card is mounted are now kept and written to `settings.ini` when the card mounts, instead of being overwritten by the file. This also holds across a power cycle before the card mounts.
 - SD mounting is retried on mode changes.
 
 ### Changed behavior

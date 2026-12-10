@@ -74,6 +74,22 @@ static const uint8_t display_dim_delays[] = {20, 0, 10, 60};
 
 _Static_assert(sizeof(settings_t) == 24, "unexpected padding in the settings structure");
 
+/* Kept apart from settings_t, so older firmware ignores it and its layout
+   needs no version magic: what settings.ini held at the last sync, and the
+   mode bits chosen without a card since. Without it (first boot, or older
+   firmware wrote the settings) flash counts as in sync, as before. */
+typedef struct {
+    uint8_t magic;
+    uint8_t pinned_sys_flags;
+    serialized_settings_t synced;
+} settings_sync_record_t;
+
+#define SETTINGS_SYNC_OFFSET 32U
+#define SETTINGS_SYNC_MAGIC  0x5AU
+_Static_assert(SETTINGS_SYNC_OFFSET >= sizeof(settings_t), "sync record overlaps the settings");
+/* The record last written to flash; writes are skipped while it is unchanged. */
+static settings_sync_record_t stored_sync;
+
 static settings_t settings;
 /* The settings.ini values as of the last read or write; flash at boot. */
 static serialized_settings_t serialized_settings;
@@ -84,6 +100,7 @@ static uint8_t mode_selected_without_sd;
 static const char settings_path[] = "/.sd2psx/settings.ini";
 
 static void settings_update_part(void *settings_ptr, uint32_t sz);
+static void settings_store_sync(void);
 static void settings_serialize(bool force);
 
 static serialized_settings_t settings_capture(void) {
@@ -260,6 +277,7 @@ static void settings_deserialize(void) {
     mode_selected_without_sd = 0;
     /* Now in sync with the file; writing below adds any kept values to it. */
     serialized_settings = loaded;
+    settings_store_sync();
     if (memcmp(&merged, &current, sizeof(merged))) {
         QPRINTF("Updating settings from ini\n");
         settings_apply(&merged);
@@ -342,6 +360,7 @@ static void settings_serialize(bool force) {
         sd_close(fd);
     }
     serialized_settings = current;
+    settings_store_sync();
 }
 
 static void settings_reset(void) {
@@ -388,7 +407,8 @@ void settings_init(void) {
 
     wear_leveling_read(0, &settings, sizeof(settings));
 
-    if (settings.version_magic != SETTINGS_VERSION_MAGIC) {
+    bool reset = settings.version_magic != SETTINGS_VERSION_MAGIC;
+    if (reset) {
         QPRINTF("version magic mismatch, reset settings\n");
         settings_reset();
     }
@@ -396,17 +416,45 @@ void settings_init(void) {
 
     tempmode = settings_get_mode(false);
     temp_usb_mode = USB_MODE_UART;
-    /* Assume settings.ini matches flash until a card says otherwise. */
-    serialized_settings = settings_capture();
+    settings_sync_record_t record;
+    wear_leveling_read(SETTINGS_SYNC_OFFSET, &record, sizeof(record));
+    if (!reset && record.magic == SETTINGS_SYNC_MAGIC) {
+        stored_sync = record;
+        serialized_settings = record.synced;
+        mode_selected_without_sd = record.pinned_sys_flags;
+    } else {
+        /* Assume settings.ini matches flash until a card says otherwise. */
+        serialized_settings = settings_capture();
+        memset(&stored_sync, 0, sizeof(stored_sync));
+        settings_store_sync();
+    }
+}
+
+static void settings_flash_write(uint32_t offset, const void *data, size_t size) {
+    if (multicore_lockout_victim_is_initialized(1))
+       multicore_lockout_start_blocking();
+    wear_leveling_write(offset, data, size);
+    if (multicore_lockout_victim_is_initialized(1))
+        multicore_lockout_end_blocking();
+}
+
+static void settings_store_sync(void) {
+    settings_sync_record_t record = {
+        .magic = SETTINGS_SYNC_MAGIC,
+        .pinned_sys_flags = mode_selected_without_sd,
+        .synced = serialized_settings,
+    };
+    if (memcmp(&record, &stored_sync, sizeof(record)) != 0) {
+        settings_flash_write(SETTINGS_SYNC_OFFSET, &record, sizeof(record));
+        stored_sync = record;
+    }
 }
 
 static void settings_update_part(void *settings_ptr, uint32_t sz) {
-    if (multicore_lockout_victim_is_initialized(1))
-       multicore_lockout_start_blocking();
-    wear_leveling_write((uint8_t*)settings_ptr - (uint8_t*)&settings, settings_ptr, sz);
-    if (multicore_lockout_victim_is_initialized(1))
-        multicore_lockout_end_blocking();
+    settings_flash_write((uint32_t)((uint8_t*)settings_ptr - (uint8_t*)&settings), settings_ptr, sz);
     settings_serialize(false);
+    /* Without a card, serializing stops early: keep any new pin anyway. */
+    settings_store_sync();
 }
 
 
@@ -625,6 +673,7 @@ void settings_set_usb_mode(int mode) {
     if (!sd_is_initialized())
         mode_selected_without_sd |= SETTINGS_SYS_FLAGS_USB_MODE;
     settings_store_usb_flags(usb_flags);
+    settings_store_sync();
 }
 
 void settings_set_mode(int mode) {
@@ -646,6 +695,7 @@ void settings_set_mode(int mode) {
         settings.sys_flags = flags;
         SETTINGS_UPDATE_FIELD(sys_flags);
     }
+    settings_store_sync();
 }
 
 bool settings_get_ps1_autoboot(void) {

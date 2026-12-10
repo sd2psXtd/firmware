@@ -10,6 +10,8 @@ SD cards can use a GPT partition table or a superfloppy layout, with the filesys
 
 *sd2psXtd* generates a settings file (`.sd2psx/settings.ini`) that allows you to edit some settings through your computer. This is useful when using one SD card with multiple *sd2psx* devices or *MMCE* devices without a display to change settings.
 
+When a card mounts, the device reads the file and adopts its values. Settings changed on the device while no card was mounted are the exception: they keep the device's value and are written to the file, even after a power cycle in between.
+
 A settings file has the following format:
 
 ```ini
