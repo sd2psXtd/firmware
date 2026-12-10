@@ -223,15 +223,22 @@ static void __time_critical_func(mc_mmce_get_card_name)(void) {
     char name[64];
     uint8_t length = 0, _;
     const char* folder = ps1_cardman_get_state() == PS1_CM_STATE_BOOT ? "BootCard" : ps1_cardman_get_folder_name();
-    int channel = ps1_cardman_get_channel();
-    while (folder[length] && length < sizeof(name) - 8U) {
+    unsigned channel = (unsigned)ps1_cardman_get_channel();
+    /* Folder names are at most MAX_FOLDER_NAME_LENGTH; leave room for "-" and
+       the channel's digits, as cardman names the file "%s-%d". */
+    while (folder[length] && length < sizeof(name) - 12U) {
         name[length] = folder[length];
         ++length;
     }
     name[length++] = '-';
-    if (channel >= 10)
-        name[length++] = (char)('0' + (channel / 10) % 10);
-    name[length++] = (char)('0' + channel % 10);
+    char digits[10];
+    uint8_t count = 0;
+    do {
+        digits[count++] = (char)('0' + channel % 10U);
+        channel /= 10U;
+    } while (channel && count < sizeof(digits));
+    while (count)
+        name[length++] = digits[--count];
     name[length] = '\0';
     respondOrNextCmd(0x00);                  receiveOrNextCmd(&_);
     respondOrNextCmd((uint8_t)(length + 1U)); receiveOrNextCmd(&_);
