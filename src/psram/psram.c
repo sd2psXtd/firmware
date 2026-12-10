@@ -6,7 +6,6 @@
 #include "pio_qspi.h"
 #include "hardware/timer.h"
 #include "hardware/dma.h"
-#include "hardware/watchdog.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -20,6 +19,7 @@ static pio_spi_inst_t spi = {
 };
 
 static critical_section_t crit_psram;
+static uint qspi_offset;
 
 
 #define SPI_OP(stmt) \
@@ -89,14 +89,14 @@ void __time_critical_func(psram_write)(uint32_t addr, void *vbuf, size_t sz) {
     critical_section_exit(&crit_psram);
 }
 
-uint32_t psram_write_dma_remaining() {
+uint32_t psram_write_dma_remaining(void) {
     return dma_channel_hw_addr(PIO_SPI_DMA_TX_DATA_CHAN)->transfer_count;
 }
-uint32_t psram_read_dma_remaining() {
+uint32_t psram_read_dma_remaining(void) {
     return dma_channel_hw_addr(PIO_SPI_DMA_RX_DATA_CHAN)->transfer_count;
 }
 
-inline void psram_wait_for_dma() {
+inline void psram_wait_for_dma(void) {
     //while(pio_qspi_dma_active()) {tight_loop_contents();
     //printf("Rd: %u Wr: %u Reg: %08x\n", psram_read_dma_remaining(), psram_write_dma_remaining(), dma_channel_hw_addr(PIO_SPI_DMA_RX_DATA_CHAN)->ctrl_trig); if (cnt-- == 0) fatal("Took too long");
     //};
@@ -113,20 +113,22 @@ static bool psram_dma_pending(void) {
            pio_qspi_dma_active();
 }
 
-void psram_wait_for_dma_or_reboot(uint32_t timeout_us) {
+bool psram_finish_dma(uint32_t timeout_us) {
     uint32_t start = time_us_32();
     while (psram_dma_pending()) {
         if (time_us_32() - start >= timeout_us) {
             if (!psram_dma_pending())
-                return;
-            /* The DMA can still own the caller's buffer and the QSPI
-               state machine. Reset both before another session can use it. */
-            watchdog_reboot(0, 0, 0);
-            while (true)
-                tight_loop_contents();
+                return true;
+            /* The DMA still owns the caller's buffer and the QSPI state
+               machine: cancel both so neither is touched again. */
+            critical_section_enter_blocking(&crit_psram);
+            pio_qspi_dma_abort(&spi, qspi_offset);
+            critical_section_exit(&crit_psram);
+            return false;
         }
         tight_loop_contents();
     }
+    return true;
 }
 
 static void psram_run_tests(void) {
@@ -192,6 +194,7 @@ void psram_init(void) {
 
     pio_remove_program(spi.pio, &spi_cpha0_program, offset);
     offset = pio_add_program(spi.pio, &qspi_cpha0_program);
+    qspi_offset = offset;
     pio_qspi_init(spi.pio, spi.sm, offset, 8, PSRAM_CLKDIV, 0, 0, PSRAM_CLK, PSRAM_DAT);
     pio_qspi_dma_init(&spi);
 

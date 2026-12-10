@@ -45,5 +45,7 @@ void pio_qspi_dma_init(const pio_spi_inst_t *spi);
 } while (0);
 
 bool pio_qspi_dma_active();
+/* Cancels a DMA transfer and its PSRAM transaction; the next one can start. */
+void pio_qspi_dma_abort(const pio_spi_inst_t *spi, uint prog_offs);
 
 #endif

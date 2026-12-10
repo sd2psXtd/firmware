@@ -535,16 +535,19 @@ static void evt_scr_menu(lv_event_t *event) {
 /* DevLink Mode screen (devlink/mode.c reports its state every task pass) */
 static lv_obj_t *scr_devlink, *devlink_port_lbl, *devlink_bus_icon, *devlink_out_lbl, *devlink_in_lbl,
     *devlink_in_caption, *devlink_text_lbl, *devlink_out_indicator, *devlink_in_indicator;
-static bool devlink_running, devlink_port_open, devlink_linked;
+static bool devlink_running, devlink_port_open, devlink_linked, devlink_psram_lost;
 static uint32_t devlink_to_host, devlink_to_console;
 
-void gui_devlink_status(bool running, bool port_open, bool linked, uint32_t to_host, uint32_t to_console) {
+void gui_devlink_status(bool running, bool port_open, bool linked, bool psram_lost, uint32_t to_host,
+                        uint32_t to_console) {
     devlink_to_host = to_host;
     devlink_to_console = to_console;
-    if (devlink_running != running || devlink_port_open != port_open || devlink_linked != linked) {
+    if (devlink_running != running || devlink_port_open != port_open || devlink_linked != linked ||
+        devlink_psram_lost != psram_lost) {
         devlink_running = running;
         devlink_port_open = port_open;
         devlink_linked = linked;
+        devlink_psram_lost = psram_lost;
         gui_request_refresh();
     }
 }
@@ -766,7 +769,10 @@ static void update_devlink_screen(bool force) {
     lv_label_set_text_static(devlink_in_caption, ps2 ? "To PS2" : "To PS1");
     ui_label_set_bytes(devlink_out_lbl, out);
     ui_label_set_bytes(devlink_in_lbl, in);
-    lv_label_set_text_static(devlink_text_lbl, !devlink_running ? "Bus error" : ps2 ? "DevLink PS2" : "DevLink PS1");
+    lv_label_set_text_static(devlink_text_lbl, !devlink_running      ? "Bus error"
+                                               : devlink_psram_lost ? "PSRAM error"
+                                               : ps2                ? "DevLink PS2"
+                                                                    : "DevLink PS1");
 }
 #endif
 

@@ -188,6 +188,28 @@ bool __time_critical_func(pio_qspi_dma_active)() {
     return dma_active;
 }
 
+void pio_qspi_dma_abort(const pio_spi_inst_t *spi, uint prog_offs) {
+    const uint32_t channels = 1u << PIO_SPI_DMA_TX_CMD_CHAN | 1u << PIO_SPI_DMA_RX_CMD_CHAN |
+                              1u << PIO_SPI_DMA_TX_DATA_CHAN | 1u << PIO_SPI_DMA_RX_DATA_CHAN;
+    /* RP2040-E13: an abort can raise the completion IRQ; keep it masked. */
+    dma_channel_set_irq0_enabled(PIO_SPI_DMA_RX_DATA_CHAN, false);
+    dma_hw->abort = channels;
+    while (dma_hw->abort & channels)
+        tight_loop_contents();
+    dma_channel_acknowledge_irq0(PIO_SPI_DMA_RX_DATA_CHAN);
+    dma_channel_set_irq0_enabled(PIO_SPI_DMA_RX_DATA_CHAN, true);
+
+    /* End the PSRAM transaction and start the state machine from the top. */
+    gpio_put(spi->cs_pin, 1);
+    pio_sm_set_enabled(spi->pio, spi->sm, false);
+    pio_sm_clear_fifos(spi->pio, spi->sm);
+    pio_sm_restart(spi->pio, spi->sm);
+    pio_sm_exec(spi->pio, spi->sm, pio_encode_jmp(prog_offs));
+    pio_sm_set_enabled(spi->pio, spi->sm, true);
+    dma_done_cb = NULL;
+    dma_active = false;
+}
+
 void pio_qspi_dma_init(const pio_spi_inst_t *spi) {
 
     PIO_SPI_DMA_TX_DATA_CHAN = dma_claim_unused_channel(true);

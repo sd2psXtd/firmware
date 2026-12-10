@@ -23,6 +23,31 @@ int usb_session_get_mode(void) {
     return profile;
 }
 
+#if WITH_PSRAM
+#include "psram/psram.h"
+static uint8_t psram_memory[256 * 256];
+static bool psram_stall;
+static unsigned psram_aborts;
+
+void psram_write_dma(uint32_t addr, void *buffer, size_t size, void (*cb)(void)) {
+    assert(!cb && addr + size <= sizeof(psram_memory));
+    if (!psram_stall)
+        memcpy(psram_memory + addr, buffer, size);
+}
+
+void psram_read_dma(uint32_t addr, void *buffer, size_t size, void (*cb)(void)) {
+    assert(!cb && addr + size <= sizeof(psram_memory));
+    if (!psram_stall)
+        memcpy(buffer, psram_memory + addr, size);
+}
+
+bool psram_finish_dma(uint32_t timeout_us) {
+    (void)timeout_us;
+    psram_aborts += psram_stall;
+    return !psram_stall;
+}
+#endif
+
 bool tud_cdc_n_connected(uint8_t interface) {
     assert(interface == 1);
     return dtr;
@@ -166,14 +191,49 @@ int main(void) {
         console_say(&launcher, (uint8_t)i, DL_PAYLOAD_MAX);
         drain();
     }
-    assert(devlink_cdc_backlog() <= 32); /* RAM backlog: 32 packets */
+#if WITH_PSRAM
+    const size_t capacity = 200; /* PSRAM backlog: all of it */
+#else
+    const size_t capacity = 32; /* RAM backlog: 32 packets */
+#endif
+    assert(devlink_cdc_backlog() == capacity);
     dtr = true;
     tud_cdc_line_state_cb(1, true, false);
     drain();
     check_link(0, true, 22);
     size_t kept = received_count - 1;
-    assert(kept == 32);
+    assert(kept == capacity);
     for (size_t i = 0; i < kept; ++i)
         assert(received[1 + i].payload[0] == (uint8_t)(200 - kept + i));
+
+#if WITH_PSRAM
+    /* A stalled PSRAM transfer is cancelled; the backlog continues in RAM
+       without the packets held in the PSRAM, and without a reboot. */
+    assert(devlink_cdc_backlog_in_psram());
+    dtr = false;
+    tud_umount_cb();
+    received_count = 0;
+    for (uint8_t i = 0; i < 5; ++i) {
+        console_say(&launcher, i, 4);
+        drain();
+    }
+    assert(devlink_cdc_backlog() == 5);
+    psram_stall = true;
+    console_say(&launcher, 0x50, 4);
+    drain();
+    psram_stall = false;
+    assert(psram_aborts == 1 && !devlink_cdc_backlog_in_psram() && devlink_cdc_backlog() == 1);
+    for (unsigned i = 0; i < 40; ++i) {
+        console_say(&launcher, (uint8_t)(0x60 + i), 4);
+        drain();
+    }
+    assert(psram_aborts == 1 && devlink_cdc_backlog() == 32);
+    dtr = true;
+    tud_cdc_line_state_cb(1, true, false);
+    drain();
+    assert(received_count == 33 && received[1].payload[0] == 0x60 + 8);
+    devlink_cdc_init(); /* the next session tries the PSRAM again */
+    assert(devlink_cdc_backlog_in_psram());
+#endif
     puts("DevLink CDC tests passed");
 }

@@ -18,40 +18,31 @@
  * it opens the port. One packet per 256-byte slot ([u8 length][payload]).
  *
  * The backlog lives in the PSRAM (8 MB, 32768 packets) where available,
- * one DMA transfer per slot (tiny or split transfers are avoided); a PSRAM
- * transfer that does not complete restarts the device. Builds without PSRAM
- * keep 32 packets in the borrowed card buffer (shared.h).
+ * one DMA transfer per slot (tiny or split transfers are avoided). Without
+ * PSRAM, or after a PSRAM transfer stalled in this session, it keeps 32
+ * packets in the borrowed card buffer (shared.h); a stall drops the packets
+ * held in the PSRAM.
  */
 #include "shared.h"
 
 #define SLOT_SIZE 256u
+#define RAM_SLOTS 32u
+#define backlog_ram ((uint8_t (*)[SLOT_SIZE])(void *)(DL_SHARED + DL_SHARED_BACKLOG_OFFSET))
+_Static_assert(RAM_SLOTS * SLOT_SIZE <= DL_SHARED_USED - DL_SHARED_BACKLOG_OFFSET, "backlog");
 #if WITH_PSRAM
 #include "psram/psram.h"
-#define BACKLOG_SLOTS ((8u << 20) / SLOT_SIZE)
+#define PSRAM_SLOTS ((8u << 20) / SLOT_SIZE)
 #define PSRAM_TIMEOUT_US 2000u
-#else
-#define BACKLOG_SLOTS 32u /* in the borrowed card buffer */
-#define backlog_ram ((uint8_t (*)[SLOT_SIZE])(void *)(DL_SHARED + DL_SHARED_BACKLOG_OFFSET))
-_Static_assert(BACKLOG_SLOTS * SLOT_SIZE <= DL_SHARED_USED - DL_SHARED_BACKLOG_OFFSET, "backlog");
 #endif
 static uint8_t slot_buffer[SLOT_SIZE] __attribute__((aligned(4)));
+static bool backlog_psram;
 
-static void slot_write(uint32_t slot, uint8_t *data) {
+static uint32_t backlog_slots(void) {
 #if WITH_PSRAM
-    psram_write_dma(slot * SLOT_SIZE, data, SLOT_SIZE, NULL);
-    psram_wait_for_dma_or_reboot(PSRAM_TIMEOUT_US);
-#else
-    memcpy(backlog_ram[slot], data, SLOT_SIZE);
+    if (backlog_psram)
+        return PSRAM_SLOTS;
 #endif
-}
-
-static void slot_read(uint32_t slot, uint8_t *data) {
-#if WITH_PSRAM
-    psram_read_dma(slot * SLOT_SIZE, data, SLOT_SIZE, NULL);
-    psram_wait_for_dma_or_reboot(PSRAM_TIMEOUT_US);
-#else
-    memcpy(data, backlog_ram[slot], SLOT_SIZE);
-#endif
+    return RAM_SLOTS;
 }
 
 static struct {
@@ -68,19 +59,46 @@ static struct {
     size_t written, length;
 } cdc;
 
+#if WITH_PSRAM
+/* A stalled transfer was cancelled: continue in RAM without the PSRAM packets. */
+static bool psram_transfer_done(void) {
+    if (psram_finish_dma(PSRAM_TIMEOUT_US))
+        return true;
+    backlog_psram = false;
+    cdc.head = cdc.tail = 0;
+    return false;
+}
+#endif
+
 static void backlog_put(const dl_usb_record *record) {
-    if (cdc.head - cdc.tail == BACKLOG_SLOTS)
-        ++cdc.tail; /* drop the oldest packet */
     slot_buffer[0] = (uint8_t)record->length;
     memcpy(slot_buffer + 1, record->payload, record->length);
-    slot_write(cdc.head % BACKLOG_SLOTS, slot_buffer);
+    if (cdc.head - cdc.tail == backlog_slots())
+        ++cdc.tail; /* drop the oldest packet */
+#if WITH_PSRAM
+    if (backlog_psram) {
+        psram_write_dma((cdc.head % PSRAM_SLOTS) * SLOT_SIZE, slot_buffer, SLOT_SIZE, NULL);
+        if (psram_transfer_done()) {
+            ++cdc.head;
+            return;
+        }
+    }
+#endif
+    memcpy(backlog_ram[cdc.head % RAM_SLOTS], slot_buffer, SLOT_SIZE);
     ++cdc.head;
 }
 
 static bool backlog_get(dl_usb_record *record) {
     if (cdc.head == cdc.tail)
         return false;
-    slot_read(cdc.tail % BACKLOG_SLOTS, slot_buffer);
+#if WITH_PSRAM
+    if (backlog_psram) {
+        psram_read_dma((cdc.tail % PSRAM_SLOTS) * SLOT_SIZE, slot_buffer, SLOT_SIZE, NULL);
+        if (!psram_transfer_done())
+            return false;
+    } else
+#endif
+        memcpy(slot_buffer, backlog_ram[cdc.tail % RAM_SLOTS], SLOT_SIZE);
     ++cdc.tail;
     record->kind = DL_USB_DATA;
     record->length = slot_buffer[0];
@@ -90,6 +108,13 @@ static bool backlog_get(dl_usb_record *record) {
 
 void devlink_cdc_init(void) {
     memset(&cdc, 0, sizeof(cdc));
+#if WITH_PSRAM
+    backlog_psram = true; /* tried again each session */
+#endif
+}
+
+bool devlink_cdc_backlog_in_psram(void) {
+    return backlog_psram;
 }
 
 static void set_connected(bool connected) {

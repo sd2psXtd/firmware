@@ -62,8 +62,13 @@ bool devlink_mode_task(void) {
 #if WITH_GUI
     uint32_t to_host, to_console;
     dl_bridge_stats(&to_host, &to_console);
+#if WITH_PSRAM
+    bool psram_lost = !devlink_cdc_backlog_in_psram();
+#else
+    bool psram_lost = false;
+#endif
     gui_devlink_status(atomic_load_explicit(&running, memory_order_acquire), devlink_cdc_port_open(),
-                       dl_bridge_linked(), to_host, to_console);
+                       dl_bridge_linked(), psram_lost, to_host, to_console);
     input_task();
     gui_task();
     oled_task();

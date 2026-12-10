@@ -10,8 +10,9 @@ void psram_read(uint32_t addr, void *buf, size_t sz);
 void psram_write(uint32_t addr, void *buf, size_t sz);
 void psram_read_dma(uint32_t addr, void *buf, size_t sz, void (*cb)(void));
 void psram_write_dma(uint32_t addr, void *buf, size_t sz, void (*cb)(void));
-uint32_t psram_write_dma_remaining();
-uint32_t psram_read_dma_remaining();
-void psram_wait_for_dma();
-/* Waits for the DMA and its IRQ. Restarts the device if either is stuck. */
-void psram_wait_for_dma_or_reboot(uint32_t timeout_us);
+uint32_t psram_write_dma_remaining(void);
+uint32_t psram_read_dma_remaining(void);
+void psram_wait_for_dma(void);
+/* Waits for the DMA and its IRQ. If either is stuck after timeout_us, cancels
+   the transfer and returns false; the buffer is then no longer accessed. */
+bool psram_finish_dma(uint32_t timeout_us);

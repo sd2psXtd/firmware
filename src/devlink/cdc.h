@@ -10,3 +10,5 @@ void devlink_cdc_stop(void);
 bool devlink_cdc_port_open(void);
 /* Console output kept for the next host, in packets. */
 uint32_t devlink_cdc_backlog(void);
+/* False without PSRAM, or once a stalled PSRAM transfer moved it to RAM. */
+bool devlink_cdc_backlog_in_psram(void);
