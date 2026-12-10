@@ -1,0 +1,70 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "firmware-base",
+      "hidden": true,
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VARIANT": "${presetName}"
+      }
+    },
+    {
+      "name": "SD2PSX",
+      "inherits": "firmware-base"
+    },
+    {
+      "name": "PMC+",
+      "inherits": "firmware-base"
+    },
+    {
+      "name": "PSXMemCard",
+      "inherits": "firmware-base"
+    },
+    {
+      "name": "SD2PSXlite",
+      "inherits": "firmware-base"
+    },
+    {
+      "name": "PMCZero",
+      "inherits": "firmware-base"
+    },
+    {
+      "name": "Other",
+      "inherits": "firmware-base"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "SD2PSX",
+      "configurePreset": "SD2PSX"
+    },
+    {
+      "name": "PMC+",
+      "configurePreset": "PMC+"
+    },
+    {
+      "name": "PSXMemCard",
+      "configurePreset": "PSXMemCard"
+    },
+    {
+      "name": "SD2PSXlite",
+      "configurePreset": "SD2PSXlite"
+    },
+    {
+      "name": "PMCZero",
+      "configurePreset": "PMCZero"
+    },
+    {
+      "name": "Other",
+      "configurePreset": "Other"
+    }
+  ]
+}
