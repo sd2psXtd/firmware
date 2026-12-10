@@ -21,12 +21,14 @@ void dl_link_init(dl_link *link, enum dl_role role)
     link->peer_max = DL_PAYLOAD_MAX;
 }
 
-/* Clear the session state, keep role and receive limit. */
+/* Clear the session state, keep role, receive limit and start count. */
 static void reset(dl_link *link)
 {
     uint16_t rx_max = link->rx_max;
+    uint32_t starts = link->starts;
     dl_link_init(link, link->role);
     link->rx_max = rx_max;
+    link->starts = starts;
 }
 
 bool dl_link_start(dl_link *link, uint32_t session)
@@ -126,6 +128,7 @@ static void acknowledge(dl_link *link, uint16_t acknowledged)
     }
     link->tx_base = next;
     link->tx_count = (uint16_t)(link->tx_count - released);
+    link->established = true;
     if (distance(link->tx_next, link->tx_base) < 0) {
         link->tx_next = link->tx_base;
     }
@@ -159,9 +162,16 @@ bool dl_link_complete(dl_link *link, const uint8_t *out, const uint8_t *in, size
     }
     if (frame.type == DL_HELLO) {
         if (link->role == DL_RESPONDER) {
-            if (frame.session != link->session) {
+            /* An active initiator only sends HELLO as a calibration probe
+             * (window 0). A full HELLO after data has flowed means the
+             * console started over, possibly with the same session ID (a
+             * fixed seed after a power cycle): start afresh either way. */
+            bool restarted = frame.session == link->session && frame.window &&
+                             link->established;
+            if (frame.session != link->session || restarted) {
                 reset(link);
                 link->session = frame.session;
+                ++link->starts;
             }
             link->hello_reply = true;
         } else if (frame.session != link->session) {
@@ -209,6 +219,7 @@ bool dl_link_complete(dl_link *link, const uint8_t *out, const uint8_t *in, size
         ++link->rx_count;
         ++link->next_rx;
         link->has_ack = true;
+        link->established = true;
     }
     /* Go back: the oldest frame in flight should have been acknowledged by now. */
     if (distance(link->tx_high, link->tx_base) > 0 &&

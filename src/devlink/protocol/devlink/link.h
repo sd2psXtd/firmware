@@ -26,6 +26,8 @@ typedef struct {
     bool active;
     bool hello_reply;
     bool has_ack;
+    bool established;  /* data accepted or acknowledged in this session */
+    uint32_t starts;   /* responder: sessions started, kept across resets */
     uint16_t rx_max;   /* own receive limit, advertised in HELLO */
     uint16_t peer_max; /* peer's receive limit */
     uint32_t exchanges;

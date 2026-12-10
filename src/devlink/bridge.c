@@ -32,7 +32,7 @@ static _Atomic bool linked;
 static uint32_t usb_epoch;   /* Core 0: odd while the host holds the port */
 static struct storage *storage;
 static dl_link *link;           /* Core 1, &storage->link */
-static struct { bool up; uint32_t session; uint16_t rx_max; } published; /* Core 1 */
+static struct { bool up; uint32_t session, starts; uint16_t rx_max; } published; /* Core 1 */
 static bool publish_pending; /* Core 1 */
 
 static item *slot_for_push(queue *q)
@@ -127,6 +127,27 @@ static void publish(void)
     bool up = link->active;
     uint32_t session = up ? link->session : 0;
     uint16_t rx_max = up ? link->peer_max : 0;
+    if (link->starts != published.starts) {
+        /* The console started a session, possibly a new one with the same
+         * ID after a power cycle: host data for the old one is void, and
+         * the host sees the old session end before the new one starts. */
+        while (peek(&to_sio))
+            pop(&to_sio);
+        if (published.up) {
+            item *down = slot_for_push(&to_usb);
+            if (!down) {
+                publish_pending = true;
+                return;
+            }
+            dl_bridge_link_record(&down->record, false, 0, 0);
+            commit_push(&to_usb);
+            published.up = false;
+            published.session = 0;
+            published.rx_max = 0;
+        }
+        published.starts = link->starts;
+        publish_pending = true;
+    }
     if (!publish_pending &&
         up == published.up && session == published.session && rx_max == published.rx_max)
         return;
