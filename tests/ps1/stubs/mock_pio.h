@@ -20,6 +20,11 @@ static struct {
 #define GPIO_IRQ_CALLBACK_ORDER_PRIORITY 0
 #define GPIO_SLEW_RATE_SLOW 0
 #define GPIO_DRIVE_STRENGTH_4MA 0
+#define GPIO_SLEW_RATE_FAST 1
+#define GPIO_DRIVE_STRENGTH_12MA 1
+#define GPIO_OVERRIDE_NORMAL 0
+#define GPIO_OVERRIDE_LOW 2
+#define GPIO_OVERRIDE_HIGH 3
 #define PIN_PSX_ACK 16
 #define PIN_PSX_SEL 17
 #define PIN_PSX_CLK 18
@@ -27,17 +32,23 @@ static struct {
 #define PIN_PSX_DAT 20
 #define pio0 0
 #define pio_pindirs 0
+#define pio_y 2
 
 static void (*irq_handler)(void);
 static bool irq_enabled;
 static uint32_t gpio_events, claimed, enabled_sms, released_sms;
 static unsigned programs, next_offset;
+static uint mock_pc[4], mock_y[4];
+static bool (*mock_tx_fifo_full)(void);
+static unsigned mock_tx_fifo_writes;
 static unsigned get_core_num(void) { return 1; }
 static void check_gpio_param(uint gpio) { assert(gpio < NUM_BANK0_GPIOS); }
 static void gpio_set_dir(uint pin, bool output) { (void)pin; (void)output; }
 static void gpio_disable_pulls(uint pin) { (void)pin; }
 static void gpio_set_slew_rate(uint pin, int rate) { (void)pin; (void)rate; }
 static void gpio_set_drive_strength(uint pin, int strength) { (void)pin; (void)strength; }
+static void gpio_set_outover(uint pin, uint value) { (void)pin; (void)value; }
+static void gpio_set_oeover(uint pin, uint value) { (void)pin; (void)value; }
 static void gpio_set_irq_enabled(uint gpio, uint32_t events, bool enabled) {
     assert(gpio == PIN_PSX_SEL);
     assert(!enabled || irq_handler != NULL); /* Pico SDK invariant. */
@@ -83,10 +94,14 @@ static void pio_set_sm_mask_enabled(int pio, uint32_t mask, bool enabled) {
 }
 static void pio_restart_sm_mask(int pio, uint32_t mask) { (void)pio; (void)mask; }
 static uint pio_encode_jmp(uint offset) { return 0x100u | offset; }
-static uint pio_encode_set(int destination, uint value) { (void)destination; return value; }
+static uint pio_encode_set(int destination, uint value) {
+    return destination == pio_y ? 0x200u | value : value;
+}
+static uint pio_sm_get_pc(int pio, uint sm) { (void)pio; return mock_pc[sm]; }
 static void pio_sm_exec(int pio, uint sm, uint instruction) {
     (void)pio;
     if (instruction == 0) released_sms |= 1u << sm;
+    if (instruction & 0x200u) mock_y[sm] = instruction & 31u;
 }
 static void pio_sm_clear_fifos(int pio, uint sm) { (void)pio; (void)sm; }
 static void pio_sm_drain_tx_fifo(int pio, uint sm) { (void)pio; (void)sm; }
@@ -95,8 +110,22 @@ static void pio_enable_sm_mask_in_sync(int pio, uint32_t mask) {
     pio_set_sm_mask_enabled(pio, mask, true);
 }
 static bool pio_sm_is_rx_fifo_empty(int pio, uint sm) { (void)pio; (void)sm; return true; }
+static bool pio_sm_is_tx_fifo_empty(int pio, uint sm) { (void)pio; (void)sm; return true; }
 static uint32_t pio_sm_get(int pio, uint sm) { (void)pio; (void)sm; return 0; }
 static void pio_sm_put_blocking(int pio, uint sm, uint32_t word) { (void)pio; (void)sm; (void)word; }
+static bool pio_sm_is_tx_fifo_full(int pio, uint sm) {
+    (void)pio;
+    (void)sm;
+    return mock_tx_fifo_full && mock_tx_fifo_full();
+}
+static void pio_sm_put(int pio, uint sm, uint32_t word) {
+    (void)pio;
+    (void)sm;
+    (void)word;
+    ++mock_tx_fifo_writes;
+}
+static uint32_t save_and_disable_interrupts(void) { return 0; }
+static void restore_interrupts(uint32_t status) { (void)status; }
 
 static const int cmd_reader_program, dat_writer_program, ack_generator_program;
 static void cmd_reader_program_init(int pio, uint sm, uint offset) { (void)pio; (void)sm; (void)offset; }

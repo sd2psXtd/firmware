@@ -4,6 +4,7 @@
 #include "SPI.h"
 
 #include "hardware/gpio.h"
+#include "pico/time.h"
 
 extern "C" {
 #include "debug.h"
@@ -26,7 +27,7 @@ static SdFat sd;
 static File files[NUM_FILES + 1];
 static bool initialized = false;
 
-extern "C" void sd_init() {
+void sd_init(bool required) {
     if (!initialized) {
         SD_PERIPH.setRX(SD_MISO);
         SD_PERIPH.setTX(SD_MOSI);
@@ -38,25 +39,15 @@ extern "C" void sd_init() {
 
 
         int ret = sd.begin(SdSpiConfig(SD_CS, DEDICATED_SPI, SD_BAUD, &SD_PERIPH));
-/*
-        cid_t cid;
-        if (sd.card()->readCID(&cid)) {
-            DPRINTF("SD Card CID:\n");
-            DPRINTF(" Manufacturer ID: 0x%02X\n", cid.mid);
-            DPRINTF(" OEM ID: %.2s\n", cid.oid);
-            DPRINTF(" Product: %.5s\n", cid.pnm);
-            DPRINTF(" Revision: %d.%d\n", cid.prv_n, cid.prv_m);
-            DPRINTF(" Serial number: 0x%08X\n", cid.psn);
-            DPRINTF(" Manufacturing date: %02d/%04d\n",
-                cid.mdt_month, 2000 + ((cid.mdt_year_high << 4) | cid.mdt_year_low));
-        } else {
-            DPRINTF("failed to read CID\n");
-        }*/
+
         if (ret != 1) {
+            if (!required)
+                return;
             char text[128];
             cid_t cid;
             memset(&cid, 0, sizeof(cid));
-            sd.card()->readCID(&cid);
+            if (sd.card())
+                sd.card()->readCID(&cid);
             snprintf(text, sizeof(text),
                 "MID: 0x%02X    OEM-ID: %.2s\nPID: %.5s    R: %d.%d\nSN: 0x%08X  Date: %02d/%04d",
                 cid.mid,
@@ -78,12 +69,16 @@ extern "C" void sd_init() {
     }
 }
 
+extern "C" bool sd_is_initialized(void) { return initialized; }
+
 /* Exclusive block access, as used by FlipperMCE MMCE SD mode. Core 0 only. */
 extern "C" bool sd_sync_device(void) {
     return sd.card()->syncDevice();
 }
 
 extern "C" bool sd_unmount(void) {
+    if (!initialized)
+        return false;
     bool ok = true;
     for (size_t fd = 0; fd <= NUM_FILES; ++fd) {
         if (files[fd].isOpen()) {
@@ -93,18 +88,47 @@ extern "C" bool sd_unmount(void) {
     }
     if (!sd_sync_device() || !ok) return false;
     sd.end();
+    initialized = false;
     return true;
 }
 
-extern "C" bool sd_remount(void) { return sd.volumeBegin(); }
+extern "C" bool sd_remount(void) {
+    initialized = sd.volumeBegin();
+    return initialized;
+}
 extern "C" uint32_t sd_sector_count(void) { return sd.card()->sectorCount(); }
+/* Raw sector access for USB mass storage. These run inside TinyUSB callbacks
+ * on core 0, so they must not block indefinitely: SdFat's own waits are
+ * bounded, only the busy wait here needs a limit. A failed access closes the
+ * card's multi-sector stream and is retried once before it is reported to the
+ * host as a SCSI medium error. */
+#define SD_SECTOR_BUSY_TIMEOUT_US (1000 * 1000)
+
+static bool wait_not_busy(void) {
+    uint64_t start = time_us_64();
+    while (sd.card()->isBusy()) {
+        if (time_us_64() - start > SD_SECTOR_BUSY_TIMEOUT_US)
+            return false;
+    }
+    return true;
+}
+
+static bool sector_access(uint32_t sector, uint8_t *dst, const uint8_t *src) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (attempt)
+            sd.card()->syncDevice();
+        if (wait_not_busy() &&
+            (dst ? sd.card()->readSector(sector, dst) : sd.card()->writeSector(sector, src)))
+            return true;
+    }
+    return false;
+}
+
 extern "C" bool sd_read_sector(uint32_t sector, uint8_t *dst) {
-    while (sd.card()->isBusy()) tight_loop_contents();
-    return sd.card()->readSector(sector, dst);
+    return sector_access(sector, dst, NULL);
 }
 extern "C" bool sd_write_sector(uint32_t sector, const uint8_t *src) {
-    while (sd.card()->isBusy()) tight_loop_contents();
-    return sd.card()->writeSector(sector, src);
+    return sector_access(sector, NULL, src);
 }
 
 void sdCsInit(SdCsPin_t pin) {
@@ -116,7 +140,11 @@ void sdCsWrite(SdCsPin_t pin, bool level) {
     gpio_put(pin, level);
 }
 
+static bool sd_append_mode[NUM_FILES];
+
 extern "C" int sd_open(const char *path, int oflag) {
+    if (!initialized)
+        return -1;
     size_t fd;
 
     if (!sd_exists(path) && (oflag & O_CREAT) == 0) {
@@ -137,11 +165,12 @@ extern "C" int sd_open(const char *path, int oflag) {
     if (!files[fd].isOpen())
         return -1;
 
+    sd_append_mode[fd] = (oflag & O_APPEND) != 0;
     return fd;
 }
 
-#define CHECK_FD(fd) if (fd >= NUM_FILES || !files[fd].isOpen()) return -1;
-#define CHECK_FD_VOID(fd) if (fd >= NUM_FILES || !files[fd].isOpen()) return;
+#define CHECK_FD(fd) if (fd < 0 || fd >= NUM_FILES || !files[fd].isOpen()) return -1;
+#define CHECK_FD_VOID(fd) if (fd < 0 || fd >= NUM_FILES || !files[fd].isOpen()) return;
 
 extern "C" int sd_close(int fd) {
     CHECK_FD(fd);
@@ -164,6 +193,10 @@ extern "C" int sd_read(int fd, void *buf, size_t count) {
 
 extern "C" int sd_write(int fd, void *buf, size_t count) {
     CHECK_FD(fd);
+    /* Refuse before SdFat sets its write error: that error would make the
+     * later close fail, and mmceman keeps its handle slot on a failed close. */
+    if (!files[fd].isWritable())
+        return -1;
     int retry = 5;
     size_t ret = files[fd].write(buf, count);
     while (ret != count && retry-- > 0) {
@@ -187,6 +220,25 @@ extern "C" int sd_seek(int fd, int32_t offset, int whence) {
     return 1;
 }
 
+
+extern "C" int sd_write_once(int fd, const void *buf, uint32_t count, uint32_t *written) {
+    if (!written)
+        return -1;
+    *written = 0;
+    CHECK_FD(fd);
+    if (!buf && count)
+        return -1;
+    if (!count)
+        return 0;
+    uint64_t before = sd_append_mode[fd] ? files[fd].fileSize() : files[fd].curPosition();
+    size_t reported = files[fd].write(buf, count);
+    uint64_t after = files[fd].curPosition();
+    /* SdFat may report zero after accepting a prefix and advancing the position. */
+    uint64_t progress = after >= before ? after - before : 0;
+    *written = progress <= count ? (uint32_t)progress : 0;
+    return reported == count && *written == count ? 0 : -1;
+}
+
 extern "C" uint32_t sd_tell(int fd) {
     CHECK_FD(fd);
 
@@ -204,6 +256,8 @@ extern "C" int sd_mkdir(const char *path) {
 }
 
 extern "C" int sd_exists(const char *path) {
+    if (!initialized)
+        return 0;
     return sd.exists(path);
 }
 
@@ -228,22 +282,47 @@ extern "C" int sd_remove(const char* path) {
 }
 
 extern "C" int sd_iterate_dir(int dir, int it) {
+    CHECK_FD(dir);
     if (it == -1) {
         for (it = 0; it < NUM_FILES; ++it)
             if (!files[it].isOpen())
                 break;
     }
+    if (it < 0 || it >= NUM_FILES)
+        return -1;
     if (!files[it].openNext(&files[dir], O_RDONLY)) {
         it = -1;
     }
     return it;
 }
 
+extern "C" int sd_iterate_dir_checked(int dir, int *entry) {
+    CHECK_FD(dir);
+    if (!entry || !files[dir].isDirectory())
+        return -1;
+    *entry = -1;
+    int fd;
+    for (fd = 0; fd < NUM_FILES; ++fd)
+        if (!files[fd].isOpen())
+            break;
+    if (fd == NUM_FILES)
+        return -2;
+    if (!files[fd].openNext(&files[dir], O_RDONLY))
+        return files[dir].getError() ? -1 : 0;
+    sd_append_mode[fd] = false;
+    *entry = fd;
+    return 1;
+}
+
 extern "C" size_t sd_get_name(int fd, char* name, size_t size) {
+    if (fd < 0 || fd >= NUM_FILES || !files[fd].isOpen() || !name || !size)
+        return 0;
     return files[fd].getName(name, size);
 }
 
 extern "C" bool sd_is_dir(int fd) {
+    if (fd < 0 || fd >= NUM_FILES || !files[fd].isOpen())
+        return false;
     return files[fd].isDirectory();
 }
 
@@ -329,6 +408,7 @@ extern "C" uint64_t sd_tell64(int fd) {
 }
 
 extern "C" int sd_seek64(int fd, int64_t offset, int whence) {
+    CHECK_FD(fd);
     if (whence == 0) {
         return files[fd].seekSet((uint64_t)offset) != true;
     } else if (whence == 1) {
@@ -341,9 +421,9 @@ extern "C" int sd_seek64(int fd, int64_t offset, int whence) {
 
 extern "C" sd_cid_t sd_get_CID(void) {
     cid_t cid;
-    sd_cid_t out_cid;
+    sd_cid_t out_cid = {};
 
-    if (sd.card()->readCID(&cid)) {
+    if (initialized && sd.card() && sd.card()->readCID(&cid)) {
         out_cid.psn = cid.psn;
         out_cid.mid = cid.mid;
         memcpy(out_cid.oid, cid.oid, 2);
@@ -353,8 +433,6 @@ extern "C" sd_cid_t sd_get_CID(void) {
         out_cid.mdt_year_high = cid.mdt_year_high;
         out_cid.mdt_year_low = cid.mdt_year_low;
         out_cid.always1 = cid.always1;
-    } else {
-        memset(&out_cid, 0, sizeof(sd_cid_t));
     }
     return out_cid;
 }

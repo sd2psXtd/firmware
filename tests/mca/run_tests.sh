@@ -14,7 +14,7 @@ ${CC:-cc} $flags -Itests/mca/stubs -Isrc -Isrc/usb -Isrc/ps2 src/usb/mca_protoco
 ${CC:-cc} $flags -Itests/mca/stubs -Isrc/usb src/usb/mca_bridge.c tests/mca/test_bridge.c -o "$out/bridge"
 ${CC:-cc} $flags -Itests/mca/stubs -Isrc/usb src/usb/mca_bridge.c tests/mca/test_bridge_threads.c -o "$out/bridge_threads"
 ${CC:-cc} $flags -Itests/mca/stubs -Isrc -Isrc/usb -Isrc/ps2 src/usb/mca_bridge.c src/ps2/ps2_mca_page.c tests/mca/test_page.c -o "$out/page"
-${CC:-cc} $flags -Itests/mca/device_stubs -Itests/mca/stubs -Isrc -Isrc/usb \
+${CC:-cc} $flags -DWITH_DEVLINK=1 -Itests/mca/device_stubs -Itests/mca/stubs -Isrc -Isrc/usb \
     src/usb/mca_device.c src/usb/usb_session.c src/usb/usb_reset_itf.c \
     tests/mca/test_device.c "$section_gc" -o "$out/device"
 ${CC:-cc} $flags -Itests/mca/stubs -Isrc -Isrc/usb -Isrc/ps2 src/usb/mca_protocol.c \
@@ -23,7 +23,7 @@ ${CC:-cc} $flags -DDEBUG_USB_UART -Itests/mca/stubs -Isrc/usb -Isrc/ps2 \
     -Isrc src/usb/mca_protocol.c src/usb/mca_bridge.c \
     tests/mca/test_protocol.c -o "$out/protocol_debug"
 ${CC:-cc} $flags -Itests/mca/stubs -Isrc -Isrc/usb -Isrc/ps1 -Isrc/ps2 src/usb/mca_bridge.c \
-    src/ps1/ps1_card_backend_mca.c src/ps2/ps2_card_backend_mca.c tests/mca/test_backends.c -o "$out/backends"
+    src/ps1/card_emu/ps1_card_backend_mca.c src/ps2/ps2_card_backend_mca.c tests/mca/test_backends.c -o "$out/backends"
 ${CC:-cc} $flags -Itests/mca/stubs -Isrc src/ps2/card_emu/ps2_card_backend.c \
     tests/mca/test_selector.c "$section_gc" -o "$out/selector"
 ${CC:-cc} $flags -Wno-unused-parameter \
@@ -34,20 +34,24 @@ ${CC:-cc} $flags -Wno-unused-parameter \
 ${CC:-cc} $flags -Wno-unused-parameter -Wno-unused-function -Wno-unused-variable \
     -Itests/mca/command_stubs -Itests/mca/stubs -Isrc/usb -Isrc -Isrc/ps1 -Isrc/ps2 \
     src/usb/mca_protocol.c src/usb/mca_bridge.c \
-    src/ps1/ps1_card_backend_mca.c src/ps1/ps1_mc_data_interface.c src/bigmem.c \
+    src/ps1/card_emu/ps1_card_backend_mca.c src/ps1/card_emu/ps1_mc_data_interface.c src/bigmem.c \
     tests/mca/test_ps1_commands.c "$section_gc" -o "$out/ps1_commands"
-${CC:-cc} $flags -Itests/mca/device_stubs -Itests/mca/stubs -Isrc -Isrc/usb \
+${CC:-cc} $flags -DWITH_DEVLINK=1 -Itests/mca/device_stubs -Itests/mca/stubs -Isrc -Isrc/usb \
     src/usb/mca_device.c src/usb/mca_protocol.c src/usb/mca_bridge.c \
     tests/mca/test_device_protocol_roundtrip.c "$section_gc" -o "$out/device_protocol"
 ${CC:-cc} $flags -Wno-unused-parameter -Wno-unused-function \
     -Itests/mca/command_stubs -Itests/mca/stubs -Isrc/usb -Isrc -Isrc/ps1 -Isrc/ps2 \
     tests/mca/test_ps1_dma_order.c "$section_gc" -o "$out/ps1_dma_order"
-${CC:-cc} $flags -Wno-unused-parameter -Wno-unused-function \
-    -Itests/mca/command_stubs -Isrc -Isrc/ps1 -Isrc/usb -Isrc/wear_leveling \
+${CC:-cc} $flags -DWITH_DEVLINK=1 -Wno-unused-parameter -Wno-unused-function \
+    -Itests/mca/command_stubs -Isrc -Itests/mca/stubs -Isrc/gui -Isrc/ps1 -Isrc/usb -Isrc/wear_leveling \
     -Iext/inih -Iext/ESP8266SdFatWrapper/include -include stdio.h \
-    src/settings.c src/ps1/ps1_mmce.c tests/mca/test_mode_reset.c "$section_gc" -o "$out/mode_reset"
+    src/settings.c src/ps1/mmce/ps1_mmce.c tests/mca/test_mode_reset.c "$section_gc" -o "$out/mode_reset"
+${CC:-cc} $flags -DWITH_DEVLINK=0 -Wno-unused-parameter -Wno-unused-function \
+    -Itests/mca/command_stubs -Isrc -Itests/mca/stubs -Isrc/gui -Isrc/ps1 -Isrc/usb -Isrc/wear_leveling \
+    -Iext/inih -Iext/ESP8266SdFatWrapper/include -include stdio.h \
+    src/settings.c src/ps1/mmce/ps1_mmce.c tests/mca/test_mode_reset.c "$section_gc" -o "$out/mode_reset_no_devlink"
 if [ "$#" -eq 0 ]; then
-    set -- comms bridge bridge_threads page device protocol protocol_debug device_protocol backends selector ps3mca_commands ps1_commands ps1_dma_order mode_reset
+    set -- comms bridge bridge_threads page device protocol protocol_debug device_protocol backends selector ps3mca_commands ps1_commands ps1_dma_order mode_reset mode_reset_no_devlink
 fi
 for test do
     printf 'Running %s\n' "$test"

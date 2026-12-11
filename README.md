@@ -3,6 +3,8 @@
 
 # sd2psXtd Firmware
 
+[![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/bbsan2k)
+
 sd2psXtd is an extended firmware for the popular *Multipurpose MemoryCard Emulator* sd2psx by developer @xyzz (see [here](https://github.com/sd2psx)). It combines cutting-edge extended functionality (like game ID switching, file system access, and dynamic mode selection) with the rock-solid performance of the original sd2psx firmware.
 
 It provides the same functionality as the official stable firmware and extends it with the following features:
@@ -18,6 +20,7 @@ It provides the same functionality as the official stable firmware and extends i
 - **PS1:** Card Switch Controller Combo Support
 - **PS1:** Super fast FreePSXBoot
 - **PS1:** Net Yaroze Support
+- **PS1:** MMCE filesystem access and disc images
 - **General:** Settings file
 - **General:** Support for other RP2040-based MMCE devices
 - **General:** Per Card Config
@@ -58,7 +61,10 @@ PMC+ and PMCZero now support using the onboard buttons. They are assigned in the
 - [PS1 and PS2 features](doc/features.md) — game ID switching, card sizes, console variants, controller shortcuts, and more.
 - [Configuration](doc/configuration.md) — settings file, per-card options, template cards, and Game2Folder mapping.
 - [USB interfaces](doc/usb.md) — USB mass storage, PS3 Memory Card Adaptor emulation, and USB-CDC commands.
+- [Display and menus](doc/gui.md) — main screen, status icons, and the on-device menu.
 - [Display customization](doc/customization.md) — startup splash and card images.
+- [PS1 MMCE filesystem protocol](doc/ps1-mmce-fs-protocol.md) — what the firmware implements of the PS1 MMCE SDK protocol.
+- [DevLink Mode](doc/devlink.md) — experimental PS1/PS2 development bridge over USB.
 
 ## Special Thanks to...
 
@@ -74,3 +80,5 @@ PMC+ and PMCZero now support using the onboard buttons. They are assigned in the
 - **@max-las**: for SD-related fixes ❤️
 - **All Testers**: ripto, Vapor, seewood, john3d, rippenbiest, ... ❤️
 - **@niemasd**: For his [*GameDB-PSX*](https://github.com/niemasd/GameDB-PSX) database - Game naming and ID on PS1 would not be possible without it! ❤️
+
+The [experimental DevLink Mode](doc/devlink.md) (**USB Mode → DevLink**, or USB serial `set mode devlink`) provides a PS1/PS2 development bridge on a second USB serial port.

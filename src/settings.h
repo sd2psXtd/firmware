@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-void settings_load_sd(void);
+void settings_prepare_session(void);
 void settings_init(void);
 
 int settings_get_ps1_card(void);
@@ -37,7 +37,7 @@ void settings_set_ps2_maxchannels(uint8_t x);
 enum {
     MODE_PS1 = 0,
     MODE_PS2 = 1,
-    MODE_TEMP_PS1 = 2
+    MODE_TEMP_PS1 = 2,
 };
 
 enum {
@@ -50,16 +50,20 @@ enum {
 enum {
     USB_MODE_UART = 0,
     USB_MODE_MCA = 1,
-    USB_MODE_MASS = 2
+    USB_MODE_MASS = 2,
+    USB_MODE_DEVLINK = 3
 };
 
-/* current includes the RAM-only Mass override; false returns the saved mode. */
+/* Normal, PS3 and DevLink persist; current also reports the temporary Mass
+   override. DevLink runs on the Boot Mode's bus instead of emulating a card. */
 int settings_get_usb_mode(bool current);
 void settings_set_usb_mode(int mode);
 int settings_get_mode(bool current);
 void settings_set_mode(int mode);
 bool settings_get_mca_enabled(void);
 void settings_set_mca_enabled(bool enabled);
+bool settings_get_tap_switches_card(void);
+void settings_set_tap_switches_card(bool enabled);
 bool settings_get_ps1_autoboot(void);
 void settings_set_ps1_autoboot(bool autoboot);
 bool settings_get_ps1_game_id(void);
@@ -74,10 +78,12 @@ void settings_set_ps2_game_id(bool enabled);
 #define CHAN_MIN 1
 
 uint8_t settings_get_display_timeout(void);
+uint8_t settings_get_display_dim_timeout(void);
 uint8_t settings_get_display_contrast(void);
 uint8_t settings_get_display_vcomh(void);
 bool    settings_get_display_flipped(void);
 void settings_set_display_timeout(uint8_t display_timeout);
+void settings_set_display_dim_timeout(uint8_t timeout);
 void settings_set_display_contrast(uint8_t display_contrast);
 void settings_set_display_vcomh(uint8_t display_vcomh);
 void settings_set_display_flipped(bool flipped);

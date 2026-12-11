@@ -290,9 +290,15 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);            //Reserved byte
             ps2_card_backend->respond(0x0); receiveOrNextCmd(&packed_flags);   //File flags
 
-            op_data->flags  = (packed_flags & 3);          //O_RDONLY, O_WRONLY, O_RDWR
-            op_data->flags |= (packed_flags & 8) << 5;     //O_APPEND
-            op_data->flags |= (packed_flags & 0xE0) << 4;  //O_CREATE, O_TRUNC, O_EXCL
+            /* mmceman packs the SCE flags: bits 0-1 access - 1 (O_RDONLY,
+             * O_WRONLY, O_RDWR), bit 3 FIO_O_APPEND (0x100), bits 5-7
+             * FIO_O_CREAT/TRUNC/EXCL (0x200/0x400/0x800). Map them to newlib
+             * names: its O_APPEND is 0x8, not 0x100. */
+            op_data->flags  = (packed_flags & 3);
+            if (packed_flags & 0x08) op_data->flags |= O_APPEND;
+            if (packed_flags & 0x20) op_data->flags |= O_CREAT;
+            if (packed_flags & 0x40) op_data->flags |= O_TRUNC;
+            if (packed_flags & 0x80) op_data->flags |= O_EXCL;
 
             //Jump to this function after /CS triggered reset
             ps2_mmceman_set_cb(&ps2_mmceman_cmd_fs_open);
@@ -398,6 +404,12 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             op_data->bytes_read = 0;
             op_data->tail_idx = 0;
             op_data->head_idx = 0;
+            /* A transfer that ended early (read past the end of the file,
+             * aborted, failed) leaves chunks marked ready; core 1 is idle
+             * here (fs_wait_ready), so start from an empty ring. Otherwise
+             * the stale chunk goes out as this transfer's first data. */
+            memset((void*)op_data->chunk_state, CHUNK_STATE_NOT_READY, sizeof(op_data->chunk_state));
+            op_data->transfer_failed = 0;
 
             len8 = (uint8_t*)&op_data->length;
 
@@ -1415,6 +1427,12 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             op_data->bytes_read = 0;
             op_data->tail_idx = 0;
             op_data->head_idx = 0;
+            /* A transfer that ended early (read past the end of the file,
+             * aborted, failed) leaves chunks marked ready; core 1 is idle
+             * here (fs_wait_ready), so start from an empty ring. Otherwise
+             * the stale chunk goes out as this transfer's first data. */
+            memset((void*)op_data->chunk_state, CHUNK_STATE_NOT_READY, sizeof(op_data->chunk_state));
+            op_data->transfer_failed = 0;
 
             sector = 0;
             count  = 0;

@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.0.0 - Unreleased
+
+### Features
+
+- Redesigned the OLED GUI with new icons and DMA display refresh. Added Auto Dim, a configurable tap action on the main screen and a menu option to reset the boot splash.
+- Added the PS1 MMCE filesystem protocol (MFS1 1.0) for PS1 software built with the [ps1-mmce](https://github.com/sd2psXtd/ps1-mmce) SDK, including positionless reads (READ_AT), fast ACK and the GET_CARD_NAME command. Open files stay open across card switches; the optional CLOSE_ALL command releases every handle, e.g. those a crashed program left open.
+- Added experimental PS1 disc image support: single-file `.mmcd` images with table of contents, subchannel Q overrides and blob views.
+- Added the experimental DevLink Mode, a PS1/PS2 development bridge on a second USB serial port. Select it with **USB Mode → DevLink** or `set mode devlink [ps1|ps2]`. It runs on the bus of the saved Boot Mode. DevLink is included in the SD2PSX firmware only.
+- Added the `set mode normal` serial command to leave PS3 or DevLink USB mode.
+- Added CMake presets for all firmware variants.
+
+### Fixes
+
+- Settings changed while no SD card is mounted are now kept and written to `settings.ini` when the card mounts, instead of being overwritten by the file. This also holds across a power cycle before the card mounts.
+- SD mounting is retried on mode changes.
+- Fixed USB mass storage disconnecting on macOS after a USB port reset. Raw SD accesses in mass storage mode no longer wait forever for a busy card.
+- Fixed PS2 MMCE files opened for appending being written at the start of the file.
+- Fixed PS2 MMCE reads sending stale data after a previous read ended early, e.g. at the end of a file. This corrupted sequential sector reads and VMC accesses through mmcedrv, and could hang the card.
+- Writes to files opened read-only are now refused before they reach the SD card.
+
+### Changed behavior
+
+- `settings.ini` stores the USB mode as `USBMode=Normal|PS3|DevLink` instead of `MCA=ON|OFF`. `MCA=ON` is still read as `USBMode=PS3`. Firmware 1.5.x does not read `USBMode`; after a downgrade, select PS3 mode again if needed.
+
 ## 1.5.2 - 2026-11-25
 
 ### Fixes

@@ -33,8 +33,9 @@ static bool endpoint_busy[256];
 static bool hw_armed[256];
 static int usb_mode;
 static bool usb_initialized;
-static unsigned disconnects, cdc_starts, cdc_stops, reply_drains, main_loop_polls;
+static unsigned disconnects, cdc_starts, cdc_stops, reply_drains, main_loop_polls, devlink_stops;
 static bool serial_background;
+void devlink_cdc_stop(void) { ++devlink_stops; }
 int settings_get_usb_mode(bool current) { assert(current); return usb_mode; }
 bool tud_inited(void) { return usb_initialized; }
 bool tusb_init(void) {
@@ -425,6 +426,25 @@ static void test_usb_session_switch(void) {
     /* Eject ends USB before storage deinit restores the underlying profile. */
     usb_session_end_mode();
     assert(!usb_initialized && cdc_stops == 2 && disconnects == 3);
+
+    usb_mode = USB_MODE_DEVLINK;
+    usb_session_prepare();
+    usb_session_start();
+    assert(usb_initialized && usb_session_get_mode() == USB_MODE_DEVLINK);
+    /* DevLink Mode keeps the command port (stdio) next to its data port. */
+    assert(cdc_starts == 3 && !mca_device_profile_is_mca());
+    /* The DevLink bridge runs in the main loop, so TinyUSB is polled there too. */
+    assert(!serial_background);
+    usb_session_poll();
+    assert(main_loop_polls == 3);
+    unsigned previous_resets = bootsel_calls;
+    cdc_line_coding_t line_coding = {.bit_rate = 1200};
+    tud_cdc_line_coding_cb(1, &line_coding); /* data port: any rate */
+    assert(bootsel_calls == previous_resets);
+    tud_cdc_line_coding_cb(0, &line_coding); /* command port: bootloader */
+    assert(bootsel_calls == previous_resets + 1);
+    usb_session_end_mode();
+    assert(!usb_initialized && devlink_stops == 1 && cdc_stops == 3 && disconnects == 4);
 }
 
 /* The controller received a SETUP packet: run the interrupt-time hook. */

@@ -45,6 +45,8 @@ Very helpful for PlayStation 2 models with simpler OSDSYS programs, that result 
 
 Support for card sizes between 1 and 128 MB has been added. Cards larger than 8 MB rely heavily on quick SD card access, so on older or lower-quality SD cards, these larger cards may become corrupt.
 
+The default size for new cards is set in **PS2 Settings → Size** on the device. Sizes above 8 MB are marked with `*` there, because they are larger than the official memory card specification.
+
 > [!NOTE]
 >  While the feature has been extensively tested, it is still recommended to use 8MB cards, as this is the official specification for memory cards.
 
@@ -86,6 +88,10 @@ The following button combinations are used to perform card and channel switches:
 These mappings require that all four buttons (L1, R1, L2, R2) are held down in combination with one of the directional inputs.
 
 The Controller Combos can be activated by a setting in the PS1 Settings menu.
+
+## PS1: MMCE Filesystem Access and Disc Images
+
+PS1 software built with the [ps1-mmce](https://github.com/sd2psXtd/ps1-mmce) SDK can read and write files on the SD card and switch cards. Experimental disc commands serve sectors from a single-file `.mmcd` disc image. Open files survive a card switch. See the [PS1 MMCE filesystem protocol](ps1-mmce-fs-protocol.md) for details.
 
 ## PS1: Super fast FreePSXBoot
 

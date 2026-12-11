@@ -1,7 +1,9 @@
+#pragma once
 #include <inttypes.h>
 #include <stdint.h>
 
 typedef union {
+    uint32_t align; /* word aligned for borrowers (DevLink Mode) */
     struct {
         uint16_t dirty_heap[1024];
         uint8_t dirty_map[1024]; /* every 128 byte block */

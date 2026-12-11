@@ -1,13 +1,13 @@
 #include "ps1_cardman.h"
 
 #include <ctype.h>
-#include <ps1/ps1_memory_card.h>
+#include <ps1/card_emu/ps1_memory_card.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include "card_config.h"
 
-#include "ps1_mc_data_interface.h"
+#include "ps1/card_emu/ps1_mc_data_interface.h"
 #include "sd.h"
 #include "debug.h"
 #include "settings.h"

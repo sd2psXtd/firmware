@@ -3,7 +3,7 @@
 #include <settings.h>
 #include <stdio.h>
 #include "pico/multicore.h"
-#include "ps1_mc_data_interface.h"
+#include "card_emu/ps1_mc_data_interface.h"
 #include "debug.h"
 
 #if WITH_LED
@@ -19,9 +19,10 @@
 #include "ps1.h"
 #include "ps1_cardman.h"
 #include "ps1_dirty.h"
-#include "ps1_memory_card.h"
-#include "ps1_card_backend.h"
-#include "ps1_mmce.h"
+#include "card_emu/ps1_memory_card.h"
+#include "card_emu/ps1_card_backend.h"
+#include "mmce/ps1_mmce.h"
+#include "mmce/ps1_mmce_fs.h"
 
 
 #ifdef PMC_BUTTONS
@@ -54,6 +55,7 @@ void ps1_init() {
 
     ps1_cardman_init();
     ps1_dirty_init();
+    ps1_mmce_fs_init();
 
 #if WITH_GUI
     gui_init();
@@ -74,6 +76,7 @@ void ps1_init() {
 
 bool ps1_task() {
     bool backend_running = ps1_card_backend_task();
+    ps1_mmce_fs_run();
     ps1_mmce_task();
 
 #if WITH_GUI
@@ -88,8 +91,9 @@ bool ps1_task() {
     led_task();
 #endif
     ps1_mc_data_interface_task();
-    if ((MODE_PS2 == settings_get_mode(true))
-        || USB_MODE_MASS == settings_get_usb_mode(true))
+    int usb_mode = settings_get_usb_mode(true);
+    if ((MODE_PS1 != settings_get_mode(true))
+        || USB_MODE_MASS == usb_mode || USB_MODE_DEVLINK == usb_mode)
         return false;
 
     return backend_running;
@@ -101,6 +105,7 @@ void ps1_deinit(void) {
 
     while(ps1_dirty_activity)
         ps1_dirty_task();
+    ps1_mmce_fs_reset();
     ps1_cardman_close();
     multicore_reset_core1();
 }

@@ -1,9 +1,10 @@
 #include "settings.h"
 #include "mca_bridge.h"
 #include "mca_protocol.h"
-#include "ps1/ps1_memory_card.c"
-#include "ps1/ps1_card_backend_mca.h"
-#include "ps1/ps1_mc_data_interface.h"
+#include "ps1/card_emu/ps1_memory_card.c"
+#include "ps1_cardman_fixture.h"
+#include "ps1/card_emu/ps1_card_backend_mca.h"
+#include "ps1/card_emu/ps1_mc_data_interface.h"
 #include "bigmem.h"
 #include "ps1/ps1_dirty.h"
 #include <assert.h>
@@ -58,6 +59,7 @@ void ps1_mmce_prev_idx(bool delay) { (void)delay; }
 void ps1_mmce_next_idx(bool delay) { (void)delay; }
 void ps1_mmce_switch_bootcard(bool delay) { (void)delay; }
 void ps1_mmce_reset(bool delay) { (void)delay; }
+void ps1_mmce_fs_command(void) { assert(false); }
 static size_t transact(const uint8_t *sio, size_t length) {
     uint8_t request[MCA_BRIDGE_RX_CAPACITY] = {0xaa, 0x42};
     const mca_device_callbacks_t *callbacks = mca_protocol_callbacks();

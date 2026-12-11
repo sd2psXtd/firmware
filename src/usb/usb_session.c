@@ -9,10 +9,17 @@
 #include "tusb.h"
 #include "usb_drivers.h"
 #include "usb_serial.h"
+#if WITH_DEVLINK
+#include "devlink/cdc.h"
+#endif
 
 static int session_usb_mode;
 
 static void usb_session_stop(void) {
+#if WITH_DEVLINK
+    if (session_usb_mode == USB_MODE_DEVLINK)
+        devlink_cdc_stop();
+#endif
     if (!mca_device_profile_is_mca())
         usb_serial_stop();
     tud_disconnect();
@@ -53,8 +60,9 @@ void usb_session_start(void) {
     if (tud_inited())
         return;
     tusb_init();
-    /* Serial is serviced in the background; mass storage (CDC + MSC) stays
-     * main-loop polled because its MSC callbacks access the SD card. */
+    /* Serial is serviced in the background; mass storage (CDC + MSC) and
+     * DevLink stay main-loop polled because their callbacks access the SD
+     * card or the DevLink bridge. */
     if (!mca_device_profile_is_mca())
         usb_serial_start(session_usb_mode == USB_MODE_UART);
 }
@@ -86,9 +94,9 @@ usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count) {
     return drivers;
 }
 
-/* Serial profile: a 1200 baud "touch" reboots into BOOTSEL (Arduino style). */
+/* Serial profile: a 1200 baud "touch" reboots into BOOTSEL (Arduino style).
+   Only the command port: the DevLink data port (CDC instance 1) carries any rate. */
 void tud_cdc_line_coding_cb(uint8_t interface_number, cdc_line_coding_t const *coding) {
-    (void)interface_number;
-    if (coding->bit_rate == 1200)
+    if (interface_number == 0 && coding->bit_rate == 1200)
         rom_reset_usb_boot_extra(-1, 0, false);
 }
