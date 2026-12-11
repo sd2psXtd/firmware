@@ -4,6 +4,7 @@
 #include "SPI.h"
 
 #include "hardware/gpio.h"
+#include "pico/time.h"
 
 extern "C" {
 #include "debug.h"
@@ -96,13 +97,38 @@ extern "C" bool sd_remount(void) {
     return initialized;
 }
 extern "C" uint32_t sd_sector_count(void) { return sd.card()->sectorCount(); }
+/* Raw sector access for USB mass storage. These run inside TinyUSB callbacks
+ * on core 0, so they must not block indefinitely: SdFat's own waits are
+ * bounded, only the busy wait here needs a limit. A failed access closes the
+ * card's multi-sector stream and is retried once before it is reported to the
+ * host as a SCSI medium error. */
+#define SD_SECTOR_BUSY_TIMEOUT_US (1000 * 1000)
+
+static bool wait_not_busy(void) {
+    uint64_t start = time_us_64();
+    while (sd.card()->isBusy()) {
+        if (time_us_64() - start > SD_SECTOR_BUSY_TIMEOUT_US)
+            return false;
+    }
+    return true;
+}
+
+static bool sector_access(uint32_t sector, uint8_t *dst, const uint8_t *src) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (attempt)
+            sd.card()->syncDevice();
+        if (wait_not_busy() &&
+            (dst ? sd.card()->readSector(sector, dst) : sd.card()->writeSector(sector, src)))
+            return true;
+    }
+    return false;
+}
+
 extern "C" bool sd_read_sector(uint32_t sector, uint8_t *dst) {
-    while (sd.card()->isBusy()) tight_loop_contents();
-    return sd.card()->readSector(sector, dst);
+    return sector_access(sector, dst, NULL);
 }
 extern "C" bool sd_write_sector(uint32_t sector, const uint8_t *src) {
-    while (sd.card()->isBusy()) tight_loop_contents();
-    return sd.card()->writeSector(sector, src);
+    return sector_access(sector, NULL, src);
 }
 
 void sdCsInit(SdCsPin_t pin) {
