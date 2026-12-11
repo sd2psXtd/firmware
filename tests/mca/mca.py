@@ -1201,7 +1201,9 @@ class Suite:
 
     def ps1_mmce(self, command):
         result = self.m.raw(bytes((0x81, command)) + bytes(4))
-        require(len(result) == 6 and result[2:] == bytes((0, 0, 0x27 if command == 0x20 else 0x20, 0xff)),
+        # Third reply byte: 27 for ping, 00 for reset (27), 20 otherwise.
+        third = {0x20: 0x27, 0x27: 0x00}.get(command, 0x20)
+        require(len(result) == 6 and result[2:] == bytes((0, 0, third, 0xff)),
                 f'PS1 MMCE {command:02x} acknowledgement')
 
     def ps1_switch(self, command):
