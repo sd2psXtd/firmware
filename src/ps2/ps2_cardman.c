@@ -762,6 +762,7 @@ void ps2_cardman_set_channel(uint16_t chan_num) {
 }
 
 void ps2_cardman_next_channel(void) {
+    int previous_chan = card_chan;
     uint8_t max_chan = card_config_get_max_channels(folder_name, (cardman_state == PS2_CM_STATE_BOOT) ? "BootCard" : folder_name);
     card_chan += 1;
     if (card_chan > max_chan)
@@ -770,10 +771,11 @@ void ps2_cardman_next_channel(void) {
 #else
         card_chan = max_chan; //dont jump to CHAN_MIN. Otherwise without display, you cant see where you actually are.
 #endif
-    needs_update = true;
+    needs_update |= (card_chan != previous_chan);
 }
 
 void ps2_cardman_prev_channel(void) {
+    int previous_chan = card_chan;
     uint8_t max_chan = card_config_get_max_channels(folder_name, (cardman_state == PS2_CM_STATE_BOOT) ? "BootCard" : folder_name);
     card_chan -= 1;
     if (card_chan < CHAN_MIN)
@@ -782,7 +784,7 @@ void ps2_cardman_prev_channel(void) {
 #else
         card_chan = CHAN_MIN; //dont jump to max_chan. Otherwise without display, you cant see where you actually are.
 #endif
-    needs_update = true;
+    needs_update |= (card_chan != previous_chan);
 }
 
 //TEMP

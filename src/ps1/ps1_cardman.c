@@ -299,6 +299,7 @@ void ps1_cardman_close(void) {
 }
 
 void ps1_cardman_next_channel(void) {
+    int previous_chan = card_chan;
     uint8_t max_chan = card_config_get_max_channels(folder_name, (cardman_state == PS1_CM_STATE_BOOT) ? "BootCard" : folder_name);
     switch (cardman_state) {
         case PS1_CM_STATE_NAMED:
@@ -315,10 +316,11 @@ void ps1_cardman_next_channel(void) {
             break;
     }
 
-    needs_update = true;
+    needs_update |= (card_chan != previous_chan);
 }
 
 void ps1_cardman_prev_channel(void) {
+    int previous_chan = card_chan;
     uint8_t max_chan = card_config_get_max_channels(folder_name, (cardman_state == PS1_CM_STATE_BOOT) ? "BootCard" : folder_name);
 
     switch (cardman_state) {
@@ -335,7 +337,7 @@ void ps1_cardman_prev_channel(void) {
 #endif
             break;
     }
-    needs_update = true;
+    needs_update |= (card_chan != previous_chan);
 }
 
 void ps1_cardman_next_idx(void) {
