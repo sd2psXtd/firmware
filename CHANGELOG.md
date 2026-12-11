@@ -15,6 +15,10 @@
 
 - Settings changed while no SD card is mounted are now kept and written to `settings.ini` when the card mounts, instead of being overwritten by the file. This also holds across a power cycle before the card mounts.
 - SD mounting is retried on mode changes.
+- Fixed USB mass storage disconnecting on macOS after a USB port reset. Raw SD accesses in mass storage mode no longer wait forever for a busy card.
+- Fixed PS2 MMCE files opened for appending being written at the start of the file.
+- Fixed PS2 MMCE reads sending stale data after a previous read ended early, e.g. at the end of a file. This corrupted sequential sector reads and VMC accesses through mmcedrv, and could hang the card.
+- Writes to files opened read-only are now refused before they reach the SD card.
 
 ### Changed behavior
 
