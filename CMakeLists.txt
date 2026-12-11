@@ -85,7 +85,8 @@ if (SD2PSX_WITH_DEVLINK)
         "PIN_PSX_ACK=${PIN_PSX_ACK};PIN_PSX_SEL=${PIN_PSX_SEL};PIN_PSX_CLK=${PIN_PSX_CLK};PIN_PSX_CMD=${PIN_PSX_CMD};PIN_PSX_DAT=${PIN_PSX_DAT}")
 endif()
 
-# See __wrap_dcd_edpt_clear_stall in src/usb/usb_session.c.
+# See __wrap_dcd_edpt_clear_stall in src/usb/usb_dcd_clear_stall.c.
+target_sources(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/usb/usb_dcd_clear_stall.c)
 target_link_options(${TARGET_NAME} PRIVATE -Wl,--wrap=dcd_edpt_clear_stall)
 target_link_libraries(${TARGET_NAME}
     PRIVATE
