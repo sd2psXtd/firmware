@@ -404,6 +404,12 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             op_data->bytes_read = 0;
             op_data->tail_idx = 0;
             op_data->head_idx = 0;
+            /* A transfer that ended early (read past the end of the file,
+             * aborted, failed) leaves chunks marked ready; core 1 is idle
+             * here (fs_wait_ready), so start from an empty ring. Otherwise
+             * the stale chunk goes out as this transfer's first data. */
+            memset((void*)op_data->chunk_state, CHUNK_STATE_NOT_READY, sizeof(op_data->chunk_state));
+            op_data->transfer_failed = 0;
 
             len8 = (uint8_t*)&op_data->length;
 
@@ -1421,6 +1427,12 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             op_data->bytes_read = 0;
             op_data->tail_idx = 0;
             op_data->head_idx = 0;
+            /* A transfer that ended early (read past the end of the file,
+             * aborted, failed) leaves chunks marked ready; core 1 is idle
+             * here (fs_wait_ready), so start from an empty ring. Otherwise
+             * the stale chunk goes out as this transfer's first data. */
+            memset((void*)op_data->chunk_state, CHUNK_STATE_NOT_READY, sizeof(op_data->chunk_state));
+            op_data->transfer_failed = 0;
 
             sector = 0;
             count  = 0;
