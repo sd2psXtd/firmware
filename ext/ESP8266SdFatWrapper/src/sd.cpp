@@ -193,6 +193,10 @@ extern "C" int sd_read(int fd, void *buf, size_t count) {
 
 extern "C" int sd_write(int fd, void *buf, size_t count) {
     CHECK_FD(fd);
+    /* Refuse before SdFat sets its write error: that error would make the
+     * later close fail, and mmceman keeps its handle slot on a failed close. */
+    if (!files[fd].isWritable())
+        return -1;
     int retry = 5;
     size_t ret = files[fd].write(buf, count);
     while (ret != count && retry-- > 0) {
