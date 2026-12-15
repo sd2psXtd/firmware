@@ -12,7 +12,7 @@
 #include "debug.h"
 #include "settings.h"
 #if WITH_PSRAM
-#include <psram/psram.h>
+#include <psram.h>
 #endif
 #include "ps1_empty_card.h"
 #include "util.h"

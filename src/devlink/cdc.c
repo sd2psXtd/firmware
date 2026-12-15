@@ -30,7 +30,7 @@
 #define backlog_ram ((uint8_t (*)[SLOT_SIZE])(void *)(DL_SHARED + DL_SHARED_BACKLOG_OFFSET))
 _Static_assert(RAM_SLOTS * SLOT_SIZE <= DL_SHARED_USED - DL_SHARED_BACKLOG_OFFSET, "backlog");
 #if WITH_PSRAM
-#include "psram/psram.h"
+#include "psram.h"
 #define PSRAM_SLOTS ((8u << 20) / SLOT_SIZE)
 #define PSRAM_TIMEOUT_US 2000u
 #endif

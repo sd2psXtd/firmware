@@ -39,9 +39,6 @@ add_subdirectory(src/version)
 add_subdirectory(src/usb)
 add_subdirectory(src/ps2)
 add_subdirectory(src/ps1)
-if (SD2PSX_WITH_PSRAM)
-    add_subdirectory(src/psram)
-endif()
 add_subdirectory(ext/)
 add_subdirectory(src/gui)
 
@@ -52,19 +49,11 @@ add_executable(${TARGET_NAME}
     src/ps2.c
     src/ps1.c
     src/game_db/game_db.c
-    src/wear_leveling/wear_leveling.c
-    src/wear_leveling/wear_leveling_rp2040_flash.c
-
-    ext/fnv/hash_64a.c
 )
 
 target_compile_definitions(
     ${TARGET_NAME} PUBLIC
     PICO_XOSC_STARTUP_DELAY_MULTIPLIER=64
-)
-
-target_include_directories(${TARGET_NAME} PUBLIC
-    ext/fnv
 )
 
 if (SD2PSX_WITH_DEVLINK)
@@ -85,9 +74,6 @@ if (SD2PSX_WITH_DEVLINK)
         "PIN_PSX_ACK=${PIN_PSX_ACK};PIN_PSX_SEL=${PIN_PSX_SEL};PIN_PSX_CLK=${PIN_PSX_CLK};PIN_PSX_CMD=${PIN_PSX_CMD};PIN_PSX_DAT=${PIN_PSX_DAT}")
 endif()
 
-# See __wrap_dcd_edpt_clear_stall in src/usb/usb_dcd_clear_stall.c.
-target_sources(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/usb/usb_dcd_clear_stall.c)
-target_link_options(${TARGET_NAME} PRIVATE -Wl,--wrap=dcd_edpt_clear_stall)
 target_link_libraries(${TARGET_NAME}
     PRIVATE
         pico_stdlib
@@ -102,6 +88,7 @@ target_link_libraries(${TARGET_NAME}
         ps1_card
         ps2_card
         sd2psx_usb
+        mce_usb
         sd_fat
         tinyusb_device
         tinyusb_board
@@ -129,6 +116,8 @@ target_include_directories(sd2psx_common
 target_link_libraries(sd2psx_common PRIVATE sd2psx_version)
 # Display, menus and buttons live in src/gui; common code calls into them.
 target_link_libraries(sd2psx_common PUBLIC sd2psx_gui)
+# Settings storage in flash; psram.h is included without PSRAM, too
+target_link_libraries(sd2psx_common PRIVATE mce_wear_leveling PUBLIC mce_wear_leveling_headers mce_psram_headers)
 
 target_link_libraries(sd2psx_common
                     PRIVATE
@@ -152,6 +141,7 @@ target_compile_definitions(sd2psx_common PUBLIC
                             WITH_DEVLINK=$<BOOL:${SD2PSX_WITH_DEVLINK}>)
 if (SD2PSX_WITH_PSRAM)
     target_compile_definitions(sd2psx_common PUBLIC "WITH_PSRAM=1")
+    target_link_libraries(${TARGET_NAME} PRIVATE mce_psram)
 endif()
 
 if (SD2PSX_WITH_GUI)

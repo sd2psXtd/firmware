@@ -6,7 +6,7 @@
 #include "debug.h"
 #include "pico/multicore.h"
 #include "sd.h"
-#include "wear_leveling/wear_leveling.h"
+#include "wear_leveling.h"
 
 #include "ini.h"
 

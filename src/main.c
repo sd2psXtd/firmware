@@ -22,7 +22,7 @@
 #include "usb/usb_session.h"
 #include "usb/usb_storage.h"
 #if WITH_PSRAM
-#include "psram/psram.h"
+#include "psram.h"
 #endif
 
 #include "ps2.h"
@@ -134,7 +134,8 @@ int main() {
     settings_init();
     usb_session_init();
 #if WITH_PSRAM
-    psram_init();
+    if (!psram_init())
+        fatal(ERR_PSRAM, "PSRAM failed test");
 #endif
     game_db_init();
 
