@@ -25,12 +25,20 @@ void dl_bridge_release(void);
 
 /* Core 0 */
 void dl_bridge_usb_connected(bool connected);
+/* Only TTY output may outlive the host that owned the port at receipt. */
+bool dl_bridge_replayable(const dl_usb_record *record);
 /* Next console record (DATA or LINK), oldest first. */
 bool dl_bridge_usb_take(dl_usb_record *record);
 /* Queue a host DATA record for console `session` (from the last LINK record
  * passed on). False only when the queue is full: retry later. Records for a
  * stale session are accepted and dropped. */
 bool dl_bridge_usb_submit(uint32_t session, const dl_usb_record *record);
+
+/* Core 1: sample the wraparound clock before preparing each exchange. */
+#define DL_STALL_US 2000000u
+void dl_bridge_sio_tick(uint32_t time_us);
+/* Recheck at selection, before transmitting a prepared DATA frame. */
+bool dl_bridge_reply_current(void);
 
 /* Core 1: exactly one prepare before a physically complete exchange; on
  * abort skip complete and prepare again. Returns the reply frame length. */
@@ -42,6 +50,7 @@ void dl_bridge_sio_complete(const uint8_t *reply, const uint8_t *request, size_t
  * Any core; counters wrap. */
 void dl_bridge_stats(uint32_t *to_host, uint32_t *to_console);
 bool dl_bridge_linked(void);
+bool dl_bridge_stalled(void);
 
 /* Encode a LINK record body. */
 void dl_bridge_link_record(dl_usb_record *record, bool up, uint32_t session, uint16_t rx_max);

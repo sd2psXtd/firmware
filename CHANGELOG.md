@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0-rc2 - 2026-12-16
+
+### Fixes
+
+- DevLink cancels stale commands on disconnect, retains only TTY output for replay and reports a stalled console after two seconds without a valid exchange.
+
 ## 2.0.0-rc1 - 2026-12-16
 
 ### Features

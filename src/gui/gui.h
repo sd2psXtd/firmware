@@ -16,7 +16,7 @@ void gui_mx4sio_status(uint32_t sectors, uint32_t blocks_read, uint32_t blocks_w
 #if WITH_DEVLINK
 /* DevLink Mode: SIO responder running, host port open, console session linked,
    PSRAM backlog lost after a stalled transfer */
-void gui_devlink_status(bool running, bool port_open, bool linked, bool psram_lost, uint32_t to_host,
+void gui_devlink_status(bool running, bool port_open, bool linked, bool stalled, bool psram_lost, uint32_t to_host,
                         uint32_t to_console);
 #endif
 void gui_mca_mode_changed(void);

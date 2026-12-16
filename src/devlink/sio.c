@@ -1,4 +1,5 @@
 #include "sio.h"
+#include "bridge.h"
 
 #include "config.h"
 #include "hardware/gpio.h"
@@ -260,7 +261,7 @@ size_t __time_critical_func(devlink_sio_exchange)(const uint8_t *reply, size_t r
     }
     /* A short completed assertion may have started and ended before polling
        SEL; discard it along with any partial RX bytes. */
-    if (sel_ended()) {
+    if (sel_ended() || (reply[4] == DL_DATA && !dl_bridge_reply_current())) {
         ps2_confirmed = false;
         reset();
         (void)arm_if_idle();

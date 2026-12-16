@@ -57,20 +57,28 @@ two-port profile apart from the normal one. On macOS the data port is the
 not offered while DevLink runs. The host chooses the explicit data port.
 
 The GUI shows a DevLink screen: data port state (Port closed, Port open,
-Linked), the console bus, bytes to the PC and to the console with activity
+Linked, Stalled), the console bus, bytes to the PC and to the console with activity
 indicators, and a status line.
 
 DTR opens a bridge connection. The firmware first sends a link status record,
 then the backlog, then live records, and a new link status record whenever the
-link state or console session changes; the port stays open across session
-changes. Host records are tagged with the USB connection and console session
-they were sent in and dropped if either has changed before they reach the
-console. Core 0 owns CDC and Core 1 owns console polling. The queues hold 32
-records to USB and 16 to the console; the SIO link keeps a window of four
-frames in flight. Backpressure leaves received frames unacknowledged until
-the USB queue has capacity.
+link state or console session changes. The port stays open across session
+changes. After two seconds without a valid exchange the display shows
+**Stalled** and the host sees link-down. Valid polling restores link-up.
+A host must treat this as a new connection even if the session ID is reused.
 
-Console records that arrive while no host has the port open go to the backlog:
+Core 0 owns CDC and Core 1 owns console polling. The queues hold 32 records
+to USB and 16 to the console. The SIO link keeps a window of four frames
+in flight. A full USB queue eventually closes the receive window.
+
+Closing the port or losing the session cancels unsent commands, including
+a reply prepared before the console selects the adapter. If a transmitted
+command still awaits acknowledgement, the bridge forces a new handshake
+to avoid replaying it. A disconnect cannot undo a command the console
+already received. Check the console state before retrying an interrupted run.
+
+Only TTY output events are retained while the port is closed. Responses
+and other packets are discarded. The backlog holds
 32768 slots of 256 bytes in PSRAM (8 MB), or 32 records in RAM without PSRAM;
 the oldest is dropped when full. Each slot is written and read with one DMA
 and a 2 ms timeout. If a PSRAM transfer stalls, it is aborted and the backlog

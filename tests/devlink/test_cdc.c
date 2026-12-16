@@ -124,6 +124,14 @@ static void console_say(dl_link *launcher, uint8_t tag, size_t length) {
     exchanges(launcher, 3);
 }
 
+static void console_tty(dl_link *launcher, uint8_t tag) {
+    uint8_t data[DL_PAYLOAD_MAX] = {0, 2, 2}; /* TTY_OUT event */
+    data[12] = tag;
+    while (!dl_link_queue(launcher, data, sizeof(data)))
+        exchange(launcher);
+    exchanges(launcher, 3);
+}
+
 static void host_send(uint8_t value) {
     dl_usb_record request = {.kind = DL_USB_DATA, .length = 1, .payload = {value}};
     input_length = dl_usb_encode(&request, input);
@@ -142,14 +150,27 @@ int main(void) {
     /* No host: the console links and talks; its output is kept. */
     static dl_link launcher;
     dl_link_init(&launcher, DL_INITIATOR);
-    assert(dl_link_start(&launcher, 21));
+    assert(dl_link_start(&launcher, 20));
     exchanges(&launcher, 3);
     assert(launcher.active);
+    /* Orphan GET_STATUS response and malformed records never enter the backlog. */
+    uint8_t old[] = {3, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    assert(dl_link_queue(&launcher, old, sizeof(old)));
+    console_say(&launcher, 1, 3);
+    drain();
+    assert(devlink_cdc_backlog() == 0);
     for (uint8_t i = 1; i <= 3; ++i) {
-        console_say(&launcher, i, 5);
+        console_tty(&launcher, i);
         drain();
     }
     assert(devlink_cdc_backlog() == 3);
+
+    /* More transactional traffic arrives behind TTY output. Restart before
+       opening the port: only current LINK and the three TTY events survive. */
+    assert(dl_link_queue(&launcher, old, sizeof(old)));
+    exchanges(&launcher, 3);
+    assert(dl_link_start(&launcher, 21));
+    exchanges(&launcher, 3);
 
     /* A host connects: current link state, then the kept output. */
     dtr = true;
@@ -158,7 +179,7 @@ int main(void) {
     assert(received_count == 4);
     check_link(0, true, 21);
     for (uint8_t i = 1; i <= 3; ++i)
-        assert(received[i].kind == DL_USB_DATA && received[i].payload[0] == i);
+        assert(received[i].kind == DL_USB_DATA && received[i].payload[12] == i);
     assert(devlink_cdc_backlog() == 0);
 
     /* Request and response. */
@@ -183,12 +204,43 @@ int main(void) {
     exchanges(&launcher, 3);
     assert(dl_link_take(&launcher, data, sizeof(data)) == 1 && data[0] == 0x44);
 
+    /* Hold a complete record behind a full queue through a restart. */
+    for (int i = 0; i < 17; ++i) {
+        host_send(0x55);
+        drain();
+    }
+    dl_link_init(&launcher, DL_INITIATOR);
+    assert(dl_link_start(&launcher, 22));
+    exchanges(&launcher, 3);
+    drain();
+    exchanges(&launcher, 4);
+    assert(!dl_link_take(&launcher, data, sizeof(data)));
+    check_link(7, false, 0);
+    check_link(8, true, 22);
+
+    /* A COBS record split across a session boundary cannot be completed
+       by the trailing delimiter after the new session is announced. */
+    host_send(0x56);
+    --input_length;
+    drain();
+    assert(dl_link_start(&launcher, 23));
+    exchanges(&launcher, 3);
+    drain();
+    ++input_length;
+    drain();
+    exchanges(&launcher, 3);
+    assert(!dl_link_take(&launcher, data, sizeof(data)));
+    host_send(0x57);
+    drain();
+    exchanges(&launcher, 3);
+    assert(dl_link_take(&launcher, data, sizeof(data)) == 1 && data[0] == 0x57);
+
     /* Disconnect: output piles up beyond the backlog; the oldest go. */
     dtr = false;
     tud_umount_cb();
     received_count = 0;
     for (unsigned i = 0; i < 200; ++i) {
-        console_say(&launcher, (uint8_t)i, DL_PAYLOAD_MAX);
+        console_tty(&launcher, (uint8_t)i);
         drain();
     }
 #if WITH_PSRAM
@@ -200,11 +252,11 @@ int main(void) {
     dtr = true;
     tud_cdc_line_state_cb(1, true, false);
     drain();
-    check_link(0, true, 22);
+    check_link(0, true, 23);
     size_t kept = received_count - 1;
     assert(kept == capacity);
     for (size_t i = 0; i < kept; ++i)
-        assert(received[1 + i].payload[0] == (uint8_t)(200 - kept + i));
+        assert(received[1 + i].payload[12] == (uint8_t)(200 - kept + i));
 
 #if WITH_PSRAM
     /* A stalled PSRAM transfer is cancelled; the backlog continues in RAM
@@ -214,24 +266,24 @@ int main(void) {
     tud_umount_cb();
     received_count = 0;
     for (uint8_t i = 0; i < 5; ++i) {
-        console_say(&launcher, i, 4);
+        console_tty(&launcher, i);
         drain();
     }
     assert(devlink_cdc_backlog() == 5);
     psram_stall = true;
-    console_say(&launcher, 0x50, 4);
+    console_tty(&launcher, 0x50);
     drain();
     psram_stall = false;
     assert(psram_aborts == 1 && !devlink_cdc_backlog_in_psram() && devlink_cdc_backlog() == 1);
     for (unsigned i = 0; i < 40; ++i) {
-        console_say(&launcher, (uint8_t)(0x60 + i), 4);
+        console_tty(&launcher, (uint8_t)(0x60 + i));
         drain();
     }
     assert(psram_aborts == 1 && devlink_cdc_backlog() == 32);
     dtr = true;
     tud_cdc_line_state_cb(1, true, false);
     drain();
-    assert(received_count == 33 && received[1].payload[0] == 0x60 + 8);
+    assert(received_count == 33 && received[1].payload[12] == 0x60 + 8);
     devlink_cdc_init(); /* the next session tries the PSRAM again */
     assert(devlink_cdc_backlog_in_psram());
 #endif

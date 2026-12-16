@@ -11,7 +11,7 @@
 #define DATA_PORT 1
 
 /*
- * Console output while no host holds the data port goes to a backlog and
+ * TTY output while no host holds the data port goes to a backlog and
  * reaches the host first once it opens the port, oldest first; when full the
  * oldest packets go. So the console never waits for a host, like a USB
  * Gecko. Link changes are not kept: a host gets the current link state when
@@ -71,6 +71,8 @@ static bool psram_transfer_done(void) {
 #endif
 
 static void backlog_put(const dl_usb_record *record) {
+    if (!dl_bridge_replayable(record))
+        return;
     slot_buffer[0] = (uint8_t)record->length;
     memcpy(slot_buffer + 1, record->payload, record->length);
     if (cdc.head - cdc.tail == backlog_slots())
@@ -154,6 +156,13 @@ void tud_umount_cb(void) {
 }
 
 static void note_link(const dl_usb_record *record) {
+    /* A blocked record, partial COBS packet or unread USB bytes must not
+     * acquire the next session's identity, even when its ID is reused. */
+    if (cdc.connected) {
+        memset(&cdc.decoder, 0, sizeof(cdc.decoder));
+        cdc.rx_pending = false;
+        tud_cdc_n_read_flush(DATA_PORT);
+    }
     cdc.up = record->payload[0] != 0;
     cdc.session = 0;
     for (unsigned i = 0; i < 4; ++i)

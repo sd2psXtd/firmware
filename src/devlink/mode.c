@@ -6,6 +6,7 @@
 #include "cdc.h"
 #include "pico/multicore.h"
 #include "pico/platform.h"
+#include "pico/time.h"
 #include "settings.h"
 #include "sio.h"
 
@@ -24,6 +25,7 @@ static void devlink_core1(void) {
         atomic_store_explicit(&running, true, memory_order_release);
         uint8_t *reply = dl_bridge_reply_buffer(), *request = dl_bridge_request_buffer();
         while (!atomic_load_explicit(&stop_requested, memory_order_relaxed)) {
+            dl_bridge_sio_tick(time_us_32());
             size_t reply_length = dl_bridge_sio_prepare(reply);
             size_t length = devlink_sio_exchange(reply, reply_length, request, &stop_requested);
             if (length)
@@ -68,7 +70,7 @@ bool devlink_mode_task(void) {
     bool psram_lost = false;
 #endif
     gui_devlink_status(atomic_load_explicit(&running, memory_order_acquire), devlink_cdc_port_open(),
-                       dl_bridge_linked(), psram_lost, to_host, to_console);
+                       dl_bridge_linked(), dl_bridge_stalled(), psram_lost, to_host, to_console);
     input_task();
     gui_task();
     oled_task();
