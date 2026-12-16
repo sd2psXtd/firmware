@@ -38,13 +38,13 @@ def signed_div():
  q=int(a/b);u.reg_write(UC_ARM_REG_R1,(a-q*b)&0xffffffff);ret(q)
 put(['__wrap___aeabi_idiv'],signed_div)
 put(['oled_init','oled_is_powered_on'],lambda:ret(1))
-put(['oled_show','input_flip','splash_init','buffered_printf','oled_update_last_action_time',
+put(['__wrap_puts', 'puts', 'oled_show','input_flip','splash_init','buffered_printf','oled_update_last_action_time',
      'keystore_init'],lambda:ret())
 frame = bytearray(128 * 64)
 def write_pixels():
     x, y, width, height = (reg(i) for i in range(4))
     source = struct.unpack('<I', u.mem_read(u.reg_read(UC_ARM_REG_SP), 4))[0]
-    assert width * height <= 128 * 16
+    assert width * height <= 128 * 8
     assert x + width <= 128 and y + height <= 64
     pixels = u.mem_read(source, width * height)
     for row in range(height):
@@ -52,9 +52,10 @@ def write_pixels():
         frame[offset:offset + width] = bytes(bool(p) for p in pixels[row * width:(row + 1) * width])
     ret()
 put(['oled_write_pixels'], write_pixels)
+mock_time_us = 1
 def time_return():
- u.reg_write(UC_ARM_REG_R1, 0)
- ret(1)
+ u.reg_write(UC_ARM_REG_R1, mock_time_us >> 32)
+ ret(mock_time_us)
 put(['time_us_64','get_absolute_time'],time_return)
 for n in syms:
  if n.startswith('settings_get_'):put([n],lambda:ret(0))
@@ -79,6 +80,15 @@ def divmod_hook():
  a,b=reg(0),reg(1)
  u.reg_write(UC_ARM_REG_R1,a%b);ret(a//b)
 put(['__wrap___aeabi_uidivmod','__aeabi_uidivmod'],divmod_hook)
+def divmod64_hook():
+    dividend = reg(0) | (reg(1) << 32)
+    divisor = reg(2) | (reg(3) << 32)
+    quotient, remainder = divmod(dividend, divisor)
+    u.reg_write(UC_ARM_REG_R1, quotient >> 32)
+    u.reg_write(UC_ARM_REG_R2, remainder & 0xffffffff)
+    u.reg_write(UC_ARM_REG_R3, remainder >> 32)
+    ret(quotient)
+put(['__wrap___aeabi_uldivmod', '__aeabi_uldivmod'], divmod64_hook)
 def log():
     fmt = struct.unpack('<I', u.mem_read(u.reg_read(UC_ARM_REG_SP), 4))[0]
     print('LVGL:', cstr(reg(3)), cstr(fmt), flush=True)
@@ -108,8 +118,10 @@ u.hook_add(UC_HOOK_CODE, step)
 def call(name, *args):
     global returned
     returned = False
-    for i, value in enumerate(args):
+    for i, value in enumerate(args[:4]):
         u.reg_write(R[i], value)
+    if len(args) > 4:
+        u.mem_write(u.reg_read(UC_ARM_REG_SP), struct.pack(f'<{len(args) - 4}I', *args[4:]))
     u.reg_write(UC_ARM_REG_LR, 0x30000001)
     u.emu_start(syms[name] | 1, 0, count=90000000)
     assert returned, f'{name} did not return: {list(trace)}'
@@ -220,3 +232,83 @@ call('splash_update_current', 0, 0, 1)
 assert call('lv_img_get_src', widget) == source
 assert bytes(u.mem_read(syms['splash_img'], 1032)) == pixels
 print('GUI startup, live mode labels, late SD info, USB selection and image restoration passed')
+
+if 'gui_mx4sio' in syms:
+    hooks.pop(syms['settings_get_mx4sio'], None)
+    flash = bytearray(512)
+
+    def flash_read():
+        offset, dest, length = (reg(i) for i in range(3))
+        u.mem_write(dest, bytes(flash[offset:offset + length]))
+        ret(1)
+
+    def flash_write():
+        offset, source, length = (reg(i) for i in range(3))
+        flash[offset:offset + length] = u.mem_read(source, length)
+        ret(1)
+
+    put(['wear_leveling_init'], lambda: ret(1))
+    put(['wear_leveling_read'], flash_read)
+    put(['wear_leveling_write'], flash_write)
+    call('settings_init')
+    assert not call('settings_get_mx4sio')
+    call('settings_set_mode', 1)
+    call('lv_disp_load_scr', menu_screen)
+    call('gui_menu_reset')
+    call('lv_event_send', boot_row, click, 0)
+    call('lv_event_send', dict(label_rows(object_ptr('option_page')))['MX4SIO'], click, 0)
+    call('gui_menu_collect')
+    assert not call('settings_get_mx4sio')  # Just opening the confirmation does not switch.
+    warning = object_ptr('mx4sio_warning')
+    call('lv_event_send', dict(label_rows(warning))['Start'], click, 0)
+    assert call('settings_get_mx4sio')
+    call('settings_save_mx4sio')
+    call('settings_init')
+    assert call('settings_get_mx4sio') and call('settings_get_mode', 0) == 1
+
+    sd_present = False
+    sectors = 64 * 1024 * 2048
+    call('gui_mx4sio_status', sectors, 0, 0, 0)
+    call('gui_mx4sio', 1)
+    assert call('lv_disp_get_scr_act', 0) == object_ptr('scr_mx4sio')
+    call('gui_task')
+    assert '64.0G' in label_text('mx4sio_size_lbl')
+    active_labels = dict(label_rows(object_ptr('scr_mx4sio')))
+    assert {'Read', 'Write', 'MX4SIO Mode', 'Menu'} <= active_labels.keys()
+    assert call('lv_obj_has_flag', object_ptr('mx4sio_read_indicator'), 1)
+    call('gui_mx4sio_status', sectors, 12 * 2048, 0, 0)
+    mock_time_us += 250_000
+    call('gui_task')
+    assert not call('lv_obj_has_flag', object_ptr('mx4sio_read_indicator'), 1)
+    assert label_text('mx4sio_read_lbl') == '12.0MB'
+    mock_time_us += 250_000
+    call('gui_task')
+    assert call('lv_obj_has_flag', object_ptr('mx4sio_read_indicator'), 1)
+    call('gui_mx4sio_status', sectors, 12 * 2048, 4 * 2048, 0)
+    mock_time_us += 250_000
+    call('gui_task')
+    assert label_text('mx4sio_message') == 'MX4SIO Mode'
+    assert label_text('mx4sio_write_lbl') == '4.0MB'
+    assert not call('lv_obj_has_flag', object_ptr('mx4sio_write_indicator'), 1)
+    call('gui_mx4sio_status', sectors, 12 * 2048, 4 * 2048, 2)
+    mock_time_us += 250_000
+    call('gui_task')
+    assert call('lv_obj_has_flag', object_ptr('mx4sio_write_indicator'), 1)
+    assert label_text('mx4sio_message') == 'Write errors: 2'
+    call('lv_refr_now', 0)
+    heap('MX4SIO screen rendered')
+    group = call('lv_group_get_default')
+    call('lv_group_send_data', group, 54)  # INPUT_KEY_MENU
+    assert call('lv_disp_get_scr_act', 0) == object_ptr('scr_mx4sio_menu')
+    call('lv_group_send_data', group, 53)  # INPUT_KEY_BACK
+    assert call('lv_disp_get_scr_act', 0) == object_ptr('scr_mx4sio')
+    call('lv_group_send_data', call('lv_group_get_default'), 52)  # INPUT_KEY_ENTER
+    assert not call('settings_get_mx4sio')
+    assert call('lv_disp_get_scr_act', 0) == object_ptr('scr_mx4sio')
+    call('settings_save_mx4sio')
+    sd_present = True
+    call('gui_mx4sio', 0)
+    assert call('lv_disp_get_scr_act', 0) == object_ptr('scr_main')
+    call('settings_init')
+    assert not call('settings_get_mx4sio') and call('settings_get_mode', 0) == 1
+    print('MX4SIO confirmation, active screen, return, and saved boot preference passed')

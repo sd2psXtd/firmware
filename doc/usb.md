@@ -39,10 +39,13 @@ set card <idx> [channel <idx>]
 set game <id> [channel <idx>]
 set mode <ps1|ps2|normal|mca|mass>
 set mode devlink [ps1|ps2]
+set mode mx4sio
 set variant <retail|proto|conquest|arcade>
 ```
 
 `reset bl` resets to the bootloader. `reset dev` restarts the firmware. Card, channel, and game commands affect the currently active mode. `ps1` and `ps2` set the Boot Mode; `normal`, `mca`, `mass` and `devlink` set the USB Mode. Setting a PS2 variant also switches the device to PS2 mode. On firmware built with DevLink support, `set mode devlink` selects the [DevLink](devlink.md) USB mode, which adds a second USB serial port for DevLink data and stays set until `set mode normal` or `set mode mca`.
+
+On builds with [MX4SIO](gui.md#experimental-mx4sio-readwrite), `set mode mx4sio` enters the saved read/write SD mode from the Normal USB profile. `set mode normal` leaves MX4SIO and restores memory-card emulation. While MX4SIO owns the card, the terminal accepts `help`, `version`, and the return command.
 
 ## General: USB PS3 Memory Card Adaptor Emulation
 

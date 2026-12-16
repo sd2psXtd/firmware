@@ -107,3 +107,6 @@ uint64_t sd_tell64(int fd);
 
 /* Returns a zeroed CID when no mounted card can supply it. */
 sd_cid_t sd_get_CID(void);
+/* The card's raw 16-byte CID register; also works with the filesystem
+ * unmounted. False if the card does not answer. */
+bool sd_get_raw_cid(uint8_t out[16]);

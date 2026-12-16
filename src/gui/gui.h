@@ -8,6 +8,11 @@ void gui_init(void);
 void gui_task(void);
 void gui_usb_storage(bool enabled);
 void gui_request_refresh(void);
+#if WITH_MX4SIO
+void gui_mx4sio(bool active);
+void gui_mx4sio_status(uint32_t sectors, uint32_t blocks_read, uint32_t blocks_written,
+                       uint32_t write_errors);
+#endif
 #if WITH_DEVLINK
 /* DevLink Mode: SIO responder running, host port open, console session linked,
    PSRAM backlog lost after a stalled transfer */

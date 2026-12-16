@@ -12,6 +12,7 @@ It provides the same functionality as the official stable firmware and extends i
 - **PS2:** Game ID switching
 - **PS2:** PS1 dynamic mode selection
 - **PS2:** MMCEMAN and MMCEDRV support
+- **PS2:** [Experimental read/write MX4SIO mode](#experimental-mx4sio-mode)
 - **PS2:** Instant card availability
 - **PS2:** 1-128 MB card size support
 - **PS2:** Support for developer (`DTL-H` & `DTL-T`), Arcade (`COH-H`) and Prototype (`EB`?) models is available.
@@ -56,6 +57,14 @@ PMC+ and PMCZero now support using the onboard buttons. They are assigned in the
     - Short Press: Next Channel
     - Long Press: Next Card
 
+## Experimental MX4SIO mode
+
+**Back up the SD card before testing.** Physical PS2 timing is unverified. The PS2 driver can count a block before the SD card finishes writing it. Check the OLED or serial `version` output for errors before relying on a write.
+
+MX4SIO exposes the physical SD card to a PS2 as read/write storage. It is included by default. Set **USB Mode → Normal**. On devices with an OLED, choose **Boot Mode → MX4SIO → Start**. On any supported variant, use `set mode mx4sio` over USB serial.
+
+The device remembers the mode across reboots. Hold the right button on the MX4SIO screen or send `set mode normal` to return to the previous PS1 or PS2 memory-card mode. Release builds support SD2PSX, SD2PSXlite, PMC+, PSXMemCard, and PMCZero. See the [OLED walkthrough](doc/gui.md#experimental-mx4sio-readwrite) for screenshots and setup details.
+
 ## Documentation
 
 - [PS1 and PS2 features](doc/features.md) — game ID switching, card sizes, console variants, controller shortcuts, and more.
@@ -65,6 +74,7 @@ PMC+ and PMCZero now support using the onboard buttons. They are assigned in the
 - [Display customization](doc/customization.md) — startup splash and card images.
 - [PS1 MMCE filesystem protocol](doc/ps1-mmce-fs-protocol.md) — what the firmware implements of the PS1 MMCE SDK protocol.
 - [DevLink Mode](doc/devlink.md) — experimental PS1/PS2 development bridge over USB.
+- [Experimental MX4SIO mode](doc/gui.md#experimental-mx4sio-readwrite) — read/write physical SD access from a PS2, including the OLED selection screens.
 
 ## Special Thanks to...
 

@@ -6,6 +6,7 @@
 
 #include "pico.h"
 #include "sd.h"
+#include "bigmem.h"
 
 /* Single-file disc image (ps1-mmce/doc/ps1-mmce-image.md): LBA x at
    data_offset + x * sector_size, TOC and subchannel Q table in the header,
@@ -34,28 +35,46 @@ typedef struct {
     uint8_t flags;
 } disc_subq_t;
 
-static struct {
+typedef struct {
     int fd; /* the image, read only (views open their own descriptors) */
     uint32_t data_offset, sector_size, leadout;
     uint8_t track_count;
     disc_track_t tracks[DISC_MAX_TRACKS];
     char path[PS1_MMCE_FS_DISC_PATH_MAX];
-} disc;
-static bool mounted;
-static disc_subq_t subq[DISC_SUBQ_MAX];
-static uint16_t subq_count;
-/* Header at mount, a directory copy or blob bytes afterwards (Core 0 only). */
-static uint8_t scratch[IMG_HEADER_BYTES];
+} disc_info_t;
 
 /* Active sector stream (Core 0). */
-static struct {
+typedef struct {
     uint32_t lba, count;
     uint8_t format;
     uint16_t size;
     int32_t loaded; /* stream-relative sector index in sector_buffer, -1 none */
     uint16_t slice_start;
     uint8_t sector_buffer[2352];
-} stream;
+} disc_stream_t;
+
+typedef struct __attribute__((may_alias)) {
+    disc_info_t info;
+    disc_subq_t overrides[DISC_SUBQ_MAX];
+    disc_stream_t active;
+    uint8_t bytes[IMG_HEADER_BYTES];
+} disc_workspace_t;
+
+#if WITH_PSRAM
+/* PS1 DMA uses only the first page. The remaining PS2 page cache is
+ * idle until PS1 teardown has closed the mounted image and its views. */
+#include "ps1/card_emu/ps1_mc_data_interface.h"
+#define DISC_WORK (*(disc_workspace_t *)(void *)(cache + PS1_PAGE_SIZE))
+_Static_assert(PS1_PAGE_SIZE + sizeof(disc_workspace_t) <= BIGMEM_CACHE_MIN_BYTES, "disc cache overflow");
+#else
+static disc_workspace_t DISC_WORK;
+#endif
+#define disc (DISC_WORK.info)
+#define subq (DISC_WORK.overrides)
+#define stream (DISC_WORK.active)
+#define scratch (DISC_WORK.bytes)
+static bool mounted;
+static uint16_t subq_count;
 
 uint16_t ps1_mmce_fs_disc_format_size(uint8_t format) {
     switch (format) {

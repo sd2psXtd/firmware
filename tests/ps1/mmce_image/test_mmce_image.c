@@ -6,6 +6,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "bigmem.h"
+#if WITH_PSRAM
+bigmem_t bigmem;
+_Alignas(8) uint8_t cache[BIGMEM_CACHE_MIN_BYTES];
+#endif
 #include "ps1_mmce_fs.h"
 #include "ps1_mmce_fs_disc.h"
 
@@ -173,6 +178,14 @@ static void check_switch_cleanup(void) {
 int main(void) {
     ps1_mmce_fs_init();
     op = ps1_mmce_fs_get_op_data();
+#if WITH_PSRAM
+    /* PS2 mode can overwrite the entire shared workspace between sessions. */
+    ps1_mmce_fs_reset();
+    memset(&bigmem, 0xa5, sizeof(bigmem));
+    memset(cache, 0x5a, sizeof(cache));
+    ps1_mmce_fs_init();
+    assert(sd_test_open_files == 0);
+#endif
     static uint8_t buf[8192], data[6000];
     uint8_t d = 0, v = 0, w = 0;
     int r;
@@ -269,5 +282,9 @@ int main(void) {
     assert(sd_test_open_files == 0);
     check_switch_cleanup();
     puts("mmce image tests passed");
+#if WITH_PSRAM
+    for (unsigned i = 0; i < 128; ++i) assert(cache[i] == 0x5a);
+    for (unsigned i = 0; i < sizeof(bigmem.ps2.dirty_map); ++i) assert(bigmem.ps2.dirty_map[i] == 0xa5);
+#endif
     return 0;
 }

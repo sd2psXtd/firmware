@@ -19,8 +19,9 @@ def sector(s, tag): return bytes(((s * 7 + i + tag) & 0xff) for i in range(2352)
 (root / 'g.sbi').write_bytes(b'SBI\0' + bytes([0, 2, 0x20, 1, 0x41, 1, 1, 0, 0, 0x23, 0, 0, 2, 0x20,
                                               0, 2, 0x40, 1, 0x41, 1, 1, 0, 0, 0x43, 0, 0, 2, 0x40]))
 PY
+for psram in 0 1; do
 python3 -I "$tool" pack "$work/g.cue" -o "$work/g.mmcd" > /dev/null
-cc -std=c11 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter \
+cc -DWITH_PSRAM=$psram -std=c11 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter \
    -I"$here/stubs" -I"$fw/src/ps1/mmce" -I"$fw/src" -I"$fw/ext/ESP8266SdFatWrapper/include" \
    "$here/test_mmce_image.c" "$here/sd_posix.c" "$fw/src/ps1/mmce/ps1_mmce_fs.c" "$fw/src/ps1/mmce/ps1_mmce_fs_disc.c" \
    -o "$work/test"
@@ -33,4 +34,6 @@ b = open(sys.argv[1], 'rb').read()
 d = bytes(((i * 13 + 5) & 0xff) for i in range(6000))
 assert len(b) == 6000 and b[:5000] == d[:5000] and b[5000:6000] == d[:1000], 'XAPP content'
 PY
-echo "host tool agrees (verify, XAPP content)"
+echo "host tool agrees (verify, XAPP content, PSRAM=$psram)"
+rm -f "$work/g.mmcd" "$work/xapp.bin" "$work/accepted.bin"
+done

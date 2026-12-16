@@ -26,6 +26,9 @@ static int num_dirty;
 } while (0);
 
 void ps1_dirty_init(void) {
+    /* PS2 uses this space as a heap, whose retired entries can be nonzero. */
+    memset(dirty_map, 0, sizeof(dirty_map));
+    num_dirty = 0;
     if (!ps1_dirty_spin_lock)
         ps1_dirty_spin_lock = spin_lock_init(spin_lock_claim_unused(1));
 }

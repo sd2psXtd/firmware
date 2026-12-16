@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# Render the GUI screenshots used in doc/. Usage: render.sh [output dir] (default: doc/images/gui)
+# Render the GUI screenshots used in doc/. Usage: render.sh [--mx4sio] [output dir]
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$here/../.."
+mx4sio=0
+if [[ "${1:-}" == --mx4sio ]]; then
+    mx4sio=1
+    shift
+fi
 out="${1:-$root/doc/images/gui}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -21,7 +26,8 @@ with open(sys.argv[2], "w") as f:
 PY
 
 version="$(git -C "$root" describe --tags --abbrev=0 --exclude 'nightly*' 2>/dev/null || echo 1.0.0)"
-"$here/build.sh" "$here/sim.c" "$here/stubs.c" "$work/sim" -I"$work" -DSIM_VERSION="\"$version\"" -DWITH_DEVLINK=1
+"$here/build.sh" "$here/sim.c" "$here/stubs.c" "$work/sim" -I"$work" \
+    -DSIM_VERSION="\"$version\"" -DWITH_DEVLINK=1 -DWITH_MX4SIO="$mx4sio"
 "$work/sim" "$work" > /dev/null
 python3 -I "$here/pgm2png.py" 4 "$work"/*.pgm
 cp "$work"/*.png "$out"/

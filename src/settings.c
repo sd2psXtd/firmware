@@ -86,9 +86,24 @@ typedef struct {
 
 #define SETTINGS_SYNC_OFFSET 32U
 #define SETTINGS_SYNC_MAGIC  0x5AU
+/* Stored in the unused high bit of pinned_sys_flags for compatibility. */
+#define SETTINGS_SYNC_DIRTY  0x80U
 _Static_assert(SETTINGS_SYNC_OFFSET >= sizeof(settings_t), "sync record overlaps the settings");
 /* The record last written to flash; writes are skipped while it is unchanged. */
 static settings_sync_record_t stored_sync;
+
+#if WITH_MX4SIO
+/* Separate flash-only boot preference. Bit 7 in older settings records may
+ * still contain the former DevLink bus selection. */
+#define SETTINGS_MX4SIO_OFFSET 48U
+#define SETTINGS_MX4SIO_TAG 0x4D583453u
+_Static_assert(SETTINGS_MX4SIO_OFFSET >= SETTINGS_SYNC_OFFSET + sizeof(settings_sync_record_t),
+               "MX4SIO preference overlaps the sync record");
+_Static_assert(SETTINGS_MX4SIO_OFFSET + sizeof(uint32_t) <= WEAR_LEVELING_LOGICAL_SIZE,
+               "MX4SIO preference exceeds the settings storage");
+static bool mx4sio_requested;
+static bool mx4sio_saved;
+#endif
 
 static settings_t settings;
 /* The settings.ini values as of the last read or write; flash at boot. */
@@ -274,8 +289,7 @@ static void settings_deserialize(void) {
 
     serialized_settings_t merged = loaded;
     settings_keep_unsynced(&merged, &current);
-    mode_selected_without_sd = 0;
-    /* Now in sync with the file; writing below adds any kept values to it. */
+    /* Keep pins until the merged values have been written successfully. */
     serialized_settings = loaded;
     settings_store_sync();
     if (memcmp(&merged, &current, sizeof(merged))) {
@@ -287,54 +301,67 @@ static void settings_deserialize(void) {
     }
 }
 
+/* The generic retrying writer can repeat a prefix after a short write.
+ * A partial INI must instead be rewritten from the beginning next session. */
+static bool settings_write_line(int fd, const char *line, int length) {
+    uint32_t written;
+    return length > 0 && length < 256 &&
+           sd_write_once(fd, line, (uint32_t)length, &written) == 0 && written == (uint32_t)length;
+}
+
 static void settings_serialize(bool force) {
     if (!sd_is_initialized())
         return;
 
     int fd;
     serialized_settings_t current = settings_capture();
-    if (!force && settings_ini_equal(&serialized_settings, &current))
+    if (!force && !mode_selected_without_sd &&
+        settings_ini_equal(&serialized_settings, &current))
         return;
 
     if (!sd_exists("/.sd2psx/")) {
         sd_mkdir("/.sd2psx/");
     }
 
+    /* Mark before truncation, so a reboot never imports a partial file. */
+    mode_selected_without_sd |= SETTINGS_SYNC_DIRTY;
+    settings_store_sync();
     fd = sd_open(settings_path, O_RDWR | O_CREAT | O_TRUNC);
     if (fd >= 0) {
         QPRINTF("Serializing Settings\n");
+        bool ok = true;
         char line_buffer[256] = { 0x0 };
         int written = snprintf(line_buffer, 256, "[General]\n");
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         /* From the flags: a build without DevLink still preserves its selection. */
         uint8_t flags = settings.sys_flags;
         written = snprintf(line_buffer, 256, "Mode=%s\nUSBMode=%s\n",
                            flags & SETTINGS_SYS_FLAGS_PS2_MODE ? "PS2" : "PS1",
                            flags & SETTINGS_SYS_FLAGS_MCA_ENABLED ? "PS3" :
                            flags & SETTINGS_SYS_FLAGS_DEVLINK ? "DevLink" : "Normal");
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "FlippedScreen=%s\n", ((settings.sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) > 0) ? "ON" : "OFF");
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "[PS1]\n");
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "Autoboot=%s\n", ((settings.ps1_flags & SETTINGS_PS1_FLAGS_AUTOBOOT) > 0) ? "ON" : "OFF");
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "GameID=%s\n", ((settings.ps1_flags & SETTINGS_PS1_FLAGS_GAME_ID) > 0) ? "ON" : "OFF");
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "EnableControllerCombo=%s\n", ((settings.ps1_flags & SETTINGS_PS1_FLAGS_CTRL_COMBO) > 0) ? "ON" : "OFF");
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "MaxCardIdx=%u\n", settings.ps1_maxcardidx);
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "MaxChannels=%u\n", settings.ps1_maxchannels);
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "[PS2]\n");
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "Autoboot=%s\n", ((settings.ps2_flags & SETTINGS_PS2_FLAGS_AUTOBOOT) > 0) ? "ON" : "OFF");
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "GameID=%s\n", ((settings.ps2_flags & SETTINGS_PS2_FLAGS_GAME_ID) > 0) ? "ON" : "OFF");
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "CardSize=%u\n", settings.ps2_cardsize);
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         switch (settings.ps2_variant) {
             case PS2_VARIANT_PROTO:
                 written = snprintf(line_buffer, 256, "Variant=PROTO\n" );
@@ -351,16 +378,20 @@ static void settings_serialize(bool force) {
                 break;
 
         }
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "MaxCardIdx=%u\n", settings.ps2_maxcardidx);
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "MaxChannels=%u\n", settings.ps2_maxchannels);
-        sd_write(fd, line_buffer, written);
+        ok = ok && settings_write_line(fd, line_buffer, written);
 
-        sd_close(fd);
+        if (sd_close(fd) != 0)
+            ok = false;
+        if (ok) {
+            serialized_settings = current;
+            mode_selected_without_sd = 0;
+            settings_store_sync();
+        }
     }
-    serialized_settings = current;
-    settings_store_sync();
 }
 
 static void settings_reset(void) {
@@ -388,7 +419,9 @@ void settings_prepare_session(void) {
         sd_init(usb_mode != USB_MODE_DEVLINK);
     if (usb_mode == USB_MODE_MASS || !sd_is_initialized())
         return;
-    if (sd_exists(settings_path))
+    if (mode_selected_without_sd & SETTINGS_SYNC_DIRTY)
+        settings_serialize(true);
+    else if (sd_exists(settings_path))
         settings_deserialize();
     else
         settings_serialize(true);
@@ -413,6 +446,14 @@ void settings_init(void) {
         settings_reset();
     }
 
+#if WITH_MX4SIO
+    uint32_t mx4sio_record = 0;
+    wear_leveling_read(SETTINGS_MX4SIO_OFFSET, &mx4sio_record, sizeof(mx4sio_record));
+    mx4sio_saved = mx4sio_record == SETTINGS_MX4SIO_TAG;
+    mx4sio_requested = !reset && mx4sio_saved;
+    if (reset)
+        settings_save_mx4sio();
+#endif
 
     tempmode = settings_get_mode(false);
     temp_usb_mode = USB_MODE_UART;
@@ -437,6 +478,25 @@ static void settings_flash_write(uint32_t offset, const void *data, size_t size)
     if (multicore_lockout_victim_is_initialized(1))
         multicore_lockout_end_blocking();
 }
+
+#if WITH_MX4SIO
+bool settings_get_mx4sio(void) {
+    return mx4sio_requested;
+}
+
+void settings_set_mx4sio(bool enabled) {
+    mx4sio_requested = enabled;
+}
+
+void settings_save_mx4sio(void) {
+    if (mx4sio_saved == mx4sio_requested)
+        return;
+    const uint32_t record = mx4sio_requested ? SETTINGS_MX4SIO_TAG : 0;
+    if (wear_leveling_write(SETTINGS_MX4SIO_OFFSET, &record, sizeof(record)) == WEAR_LEVELING_FAILED)
+        fatal(ERR_SETTINGS, "failed to save MX4SIO preference");
+    mx4sio_saved = mx4sio_requested;
+}
+#endif
 
 static void settings_store_sync(void) {
     settings_sync_record_t record = {

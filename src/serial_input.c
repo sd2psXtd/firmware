@@ -12,6 +12,9 @@
 #if WITH_GUI
 #include "gui.h"
 #endif
+#if WITH_MX4SIO
+#include "mx4sio/mx4sio.h"
+#endif
 #include "ps1/mmce/ps1_mmce.h"
 #include "ps2/mmceman/ps2_mmceman.h"
 #include "ps2/ps2_cardman.h"
@@ -35,6 +38,9 @@ typedef enum {
     SERIAL_INPUT_CMD_INVALID,
     SERIAL_INPUT_CMD_RESET,
     SERIAL_INPUT_CMD_RESET_TO_BOOTLOADER,
+#if WITH_MX4SIO
+    SERIAL_INPUT_CMD_MX4SIO_MODE,
+#endif
     SERIAL_INPUT_CMD_PS1_MODE,
     SERIAL_INPUT_CMD_PS2_MODE,
     SERIAL_INPUT_CMD_NORMAL_MODE,
@@ -90,6 +96,10 @@ static const char help_text[] =
 #if WITH_DEVLINK
     "  set mode devlink [ps1|ps2]          - DevLink USB mode on the boot mode's bus, or switch the\n"
     "                                        boot mode first; stays set until 'set mode normal|mca'\n"
+#endif
+#if WITH_MX4SIO
+    "  set mode mx4sio                     - Enter experimental read/write MX4SIO mode\n"
+    "  set mode normal                     - Leave MX4SIO mode\n"
 #endif
     "  set variant <variant>               - Set PS2 variant: retail, proto, conquest, arcade\n";
 
@@ -374,6 +384,11 @@ static void parse_command(char* input, serial_input_cmd_data_t* cmd_data) {
         cmd_data->error = "DevLink is disabled in this firmware build";
 #endif
     } else if ((argc == 3) && (strcmp(argv[0], "set") == 0) && (strcmp(argv[1], "mode") == 0)) {
+#if WITH_MX4SIO
+        if (strcmp(argv[2], "mx4sio") == 0) {
+            cmd_data->cmd = SERIAL_INPUT_CMD_MX4SIO_MODE;
+        } else
+#endif
         if (strcmp(argv[2], "ps1") == 0) {
             cmd_data->cmd = SERIAL_INPUT_CMD_PS1_MODE;
         } else if (strcmp(argv[2], "ps2") == 0) {
@@ -386,11 +401,14 @@ static void parse_command(char* input, serial_input_cmd_data_t* cmd_data) {
             cmd_data->cmd = SERIAL_INPUT_CMD_MASS_MODE;
         } else {
             cmd_data->cmd = SERIAL_INPUT_CMD_INVALID;
+            cmd_data->error = "Mode must be one of: ps1, ps2, normal, mca, mass"
 #if WITH_DEVLINK
-            cmd_data->error = "Mode must be one of: ps1, ps2, normal, mca, mass, devlink";
-#else
-            cmd_data->error = "Mode must be one of: ps1, ps2, normal, mca, mass";
+                              ", devlink"
 #endif
+#if WITH_MX4SIO
+                              ", mx4sio"
+#endif
+                              ;
         }
     } else if ((argc == 3) && (strcmp(argv[0], "set") == 0) && (strcmp(argv[1], "variant") == 0)) {
         if (strcmp(argv[2], "retail") == 0) {
@@ -412,6 +430,15 @@ static void parse_command(char* input, serial_input_cmd_data_t* cmd_data) {
 }
 
 static void execute_command(const serial_input_cmd_data_t* cmd_data) {
+#if WITH_MX4SIO
+    if ((mx4sio_is_running() || (settings_get_mx4sio() && settings_get_usb_mode(true) == USB_MODE_UART)) &&
+        cmd_data->cmd != SERIAL_INPUT_CMD_NORMAL_MODE &&
+        cmd_data->cmd != SERIAL_INPUT_CMD_HELP && cmd_data->cmd != SERIAL_INPUT_CMD_VERSION &&
+        cmd_data->cmd != SERIAL_INPUT_CMD_NONE && cmd_data->cmd != SERIAL_INPUT_CMD_INVALID) {
+        printf("Busy: MX4SIO owns the SD card; use set mode normal to exit\n");
+        return;
+    }
+#endif
     if (settings_get_usb_mode(true) == USB_MODE_MASS && cmd_data->cmd != SERIAL_INPUT_CMD_HELP &&
         cmd_data->cmd != SERIAL_INPUT_CMD_VERSION && cmd_data->cmd != SERIAL_INPUT_CMD_NONE &&
         cmd_data->cmd != SERIAL_INPUT_CMD_INVALID) {
@@ -528,6 +555,16 @@ static void execute_command(const serial_input_cmd_data_t* cmd_data) {
                 }
             }
             break;
+#if WITH_MX4SIO
+        case SERIAL_INPUT_CMD_MX4SIO_MODE:
+            if (settings_get_usb_mode(true) != USB_MODE_UART) {
+                printf("Use set mode normal before entering MX4SIO\n");
+                break;
+            }
+            printf("Entering experimental read/write MX4SIO mode\n");
+            settings_set_mx4sio(true);
+            break;
+#endif
         case SERIAL_INPUT_CMD_PS1_MODE:
             printf("Set Mode: PS1\n");
             settings_set_mode(MODE_PS1);
@@ -543,6 +580,13 @@ static void execute_command(const serial_input_cmd_data_t* cmd_data) {
             #endif
             break;
         case SERIAL_INPUT_CMD_NORMAL_MODE:
+#if WITH_MX4SIO
+            if (mx4sio_is_running() || (settings_get_mx4sio() && settings_get_usb_mode(true) == USB_MODE_UART)) {
+                settings_set_mx4sio(false);
+                printf("Leaving MX4SIO mode\n");
+                break;
+            }
+#endif
             printf("Set USB Mode: Normal\n");
             settings_set_usb_mode(USB_MODE_UART);
             #if WITH_GUI
@@ -618,6 +662,16 @@ static void execute_command(const serial_input_cmd_data_t* cmd_data) {
             printf("Commit: %s\n", sd2psx_commit);
             printf("Branch: %s\n", sd2psx_branch);
             printf("HW Variant: %s\n", sd2psx_variant);
+#if WITH_MX4SIO
+            if (mx4sio_is_running()) {
+                mx4sio_status_t status;
+                mx4sio_get_status(&status);
+                printf("Mode: MX4SIO\n");
+                printf("Sectors: %lu read, %lu written (%lu write errors)\n",
+                       (unsigned long)status.blocks_read, (unsigned long)status.blocks_written,
+                       (unsigned long)status.write_errors);
+            } else
+#endif
 #if WITH_DEVLINK
             if (settings_get_usb_mode(true) == USB_MODE_DEVLINK)
                 printf("Mode: DevLink (%s bus)\n", settings_get_mode(false) == MODE_PS2 ? "PS2" : "PS1");

@@ -60,6 +60,12 @@ int settings_get_usb_mode(bool current);
 void settings_set_usb_mode(int mode);
 int settings_get_mode(bool current);
 void settings_set_mode(int mode);
+#if WITH_MX4SIO
+bool settings_get_mx4sio(void);
+void settings_set_mx4sio(bool enabled);
+/* Save at the mode boundary, with Core 1 stopped. */
+void settings_save_mx4sio(void);
+#endif
 bool settings_get_mca_enabled(void);
 void settings_set_mca_enabled(bool enabled);
 bool settings_get_tap_switches_card(void);

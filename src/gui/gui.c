@@ -58,6 +58,13 @@ static int have_oled;
 static lv_obj_t *splash_image, *splash_version;
 static bool usb_screen, wait_button_release;
 static bool usb_nav_hidden;
+#if WITH_MX4SIO
+static bool mx4sio_active;
+static lv_obj_t *scr_mx4sio, *scr_mx4sio_menu, *mx4sio_size_lbl, *mx4sio_read_lbl,
+    *mx4sio_write_lbl, *mx4sio_message, *mx4sio_read_indicator, *mx4sio_write_indicator;
+static uint32_t mx4sio_sectors, mx4sio_blocks_read, mx4sio_blocks_written, mx4sio_write_errors;
+static bool mx4sio_force_update;
+#endif
 static enum {
     UI_STATE_SPLASH,
     UI_STATE_MAIN,
@@ -121,6 +128,9 @@ static const lv_font_t number_font = {
 #define ICON_MCA      "\xee\x80\x82"
 #define ICON_CARD_OK  "\xee\x80\x83"
 #define ICON_CARD_ERR "\xee\x80\x84"
+#if WITH_MX4SIO
+#define ICON_SD       "\xee\x80\x85"
+#endif
 enum { MAIN_HEADER_HEIGHT = 14, STATUS_ICON_HEIGHT = 12 };
 
 /* 1bpp glyph bitmaps, packed row-major without row padding, left pixel in bit 7. */
@@ -203,6 +213,13 @@ static const uint8_t icon_card_err[] = {
     0xff, 0xfd, 0xfe,
 };
 
+#if WITH_MX4SIO
+static const uint8_t icon_sd[] = {
+    0xfe, 0x2a, 0xca, 0xba, 0xaf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xfd, 0xfe,
+};
+#endif
+
 /* Indexed by code point - 0xe000; gap is the blank space after the icon. */
 static const struct {
     const uint8_t *bitmap;
@@ -213,6 +230,9 @@ static const struct {
     {icon_mca, 34, 9, 8},
     {icon_card_ok, 10, 12, 3},
     {icon_card_err, 10, 12, 3},
+#if WITH_MX4SIO
+    {icon_sd, 10, 12, 3},
+#endif
 };
 
 static const uint8_t *status_bitmap(const lv_font_t *font, uint32_t c) {
@@ -449,7 +469,10 @@ static void gui_tick(void) {
         prev_time = now_time;
         lv_tick_inc(diff_ms);
         delay = lv_timer_handler();
-        gui_menu_collect();
+#if WITH_MX4SIO
+        if (!mx4sio_active)
+#endif
+            gui_menu_collect();
     }
 }
 
@@ -683,6 +706,9 @@ static void evt_scr_devlink(lv_event_t *event) {
     }
 }
 
+#endif
+
+#if WITH_DEVLINK || WITH_MX4SIO
 static lv_obj_t *ui_indicator(lv_obj_t *parent, lv_coord_t x, lv_coord_t y) {
     lv_obj_t *indicator = lv_obj_create(parent);
     lv_obj_remove_style_all(indicator);
@@ -703,6 +729,9 @@ static void ui_set_visible(lv_obj_t *obj, bool visible) {
     }
 }
 
+#endif
+
+#if WITH_DEVLINK
 /* Same layout as the main screen: header (port state, console), two panels
  * with the bytes each way, a text line and the menu hint. */
 static void create_devlink_screen(void) {
@@ -881,6 +910,134 @@ void gui_usb_storage(bool enabled) {
     }
 }
 
+#if WITH_MX4SIO
+static void evt_scr_mx4sio(lv_event_t *event) {
+    if (event->code != LV_EVENT_KEY)
+        return;
+    uint32_t key = lv_event_get_key(event);
+    if (key == INPUT_KEY_ENTER) {
+        lv_label_set_text_static(mx4sio_message, "Returning...");
+        settings_set_mx4sio(false);
+        lv_event_stop_bubbling(event);
+    } else if (key == INPUT_KEY_MENU || (event->current_target == scr_mx4sio_menu && key == INPUT_KEY_BACK)) {
+        ui_goto_screen(event->current_target == scr_mx4sio ? scr_mx4sio_menu : scr_mx4sio);
+        lv_event_stop_bubbling(event);
+    }
+    time_screen = time_us_64();
+}
+
+static void create_mx4sio_screen(void) {
+    scr_mx4sio = ui_scr_create();
+    lv_obj_add_event_cb(scr_mx4sio, evt_scr_mx4sio, LV_EVENT_ALL, NULL);
+    const int status_y = (MAIN_HEADER_HEIGHT - STATUS_ICON_HEIGHT) / 2;
+    mx4sio_size_lbl = ui_label_create_at(scr_mx4sio, 3, status_y, "");
+    lv_obj_set_style_text_font(mx4sio_size_lbl, &status_font, 0);
+    lv_obj_t *console = ui_label_create(scr_mx4sio, ICON_PS2);
+    lv_obj_set_style_text_font(console, &status_font, 0);
+    lv_obj_align(console, LV_ALIGN_TOP_RIGHT, -2, status_y);
+    lv_obj_t *read = ui_panel(scr_mx4sio, 1, MAIN_HEADER_HEIGHT, 62, 28);
+    lv_obj_t *write = ui_panel(scr_mx4sio, 65, MAIN_HEADER_HEIGHT, 62, 28);
+    ui_panel_label(read, 3, "Read");
+    ui_panel_label(write, 3, "Write");
+    mx4sio_read_lbl = ui_panel_label(read, 14, "0");
+    mx4sio_write_lbl = ui_panel_label(write, 14, "0");
+    mx4sio_read_indicator = ui_indicator(scr_mx4sio, 3, MAIN_HEADER_HEIGHT + 3);
+    mx4sio_write_indicator = ui_indicator(scr_mx4sio, 67, MAIN_HEADER_HEIGHT + 3);
+    mx4sio_message = ui_label_create_at(scr_mx4sio, 2, 44, "MX4SIO Mode");
+    lv_obj_set_width(mx4sio_message, DISPLAY_WIDTH - 4);
+    lv_label_set_long_mode(mx4sio_message, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    ui_label_create_at(scr_mx4sio, 48, 54, "Menu");
+
+    /* Raw SD owns the card: this menu deliberately has no card or filesystem actions. */
+    scr_mx4sio_menu = ui_scr_create();
+    lv_obj_add_event_cb(scr_mx4sio_menu, evt_scr_mx4sio, LV_EVENT_ALL, NULL);
+    ui_band(scr_mx4sio_menu, 0, "MX4SIO Menu");
+    ui_label_create_at(scr_mx4sio_menu, 2, 19, "Hold R to exit");
+    ui_label_create_at(scr_mx4sio_menu, 2, 33, "Hold L: Back");
+    ui_label_create_at(scr_mx4sio_menu, 48, 54, "Menu");
+}
+
+void gui_mx4sio_status(uint32_t sectors, uint32_t blocks_read, uint32_t blocks_written,
+                       uint32_t write_errors) {
+    mx4sio_sectors = sectors;
+    mx4sio_blocks_read = blocks_read;
+    mx4sio_blocks_written = blocks_written;
+    mx4sio_write_errors = write_errors;
+}
+
+/* One sector is 512 bytes; divide first so large cards cannot overflow. */
+static void ui_label_set_sectors(lv_obj_t *label, const char *prefix, uint32_t sectors) {
+    if (sectors < 2u) {
+        lv_label_set_text_fmt(label, "%s%luB", prefix, (unsigned long)sectors * 512u);
+        return;
+    }
+
+    uint32_t scale = 2u;
+    const char *unit = "KB";
+    if (sectors >= 1024u * 2048u) {
+        scale = 1024u * 2048u;
+        unit = "GB";
+    } else if (sectors >= 2048u) {
+        scale = 2048u;
+        unit = "MB";
+    }
+    const unsigned long whole = sectors / scale;
+    if (whole >= 100)
+        lv_label_set_text_fmt(label, "%s%lu%s", prefix, whole, unit);
+    else
+        lv_label_set_text_fmt(label, "%s%lu.%lu%s", prefix, whole,
+                              (unsigned long)(sectors % scale * 10u / scale), unit);
+}
+
+static void update_mx4sio_screen(bool force) {
+    static uint64_t last_update;
+    static uint32_t shown_sectors, shown_read, shown_written, shown_write_errors;
+    uint64_t now = time_us_64();
+    if (!force && now - last_update < 250 * 1000)
+        return;
+    last_update = now;
+    bool reading = mx4sio_blocks_read != shown_read;
+    bool writing = mx4sio_blocks_written != shown_written;
+    ui_set_visible(mx4sio_read_indicator, reading && !force);
+    ui_set_visible(mx4sio_write_indicator, writing && !force);
+    if (reading || writing)
+        oled_update_last_action_time();
+    if (!force && !reading && !writing && mx4sio_sectors == shown_sectors &&
+        mx4sio_write_errors == shown_write_errors)
+        return;
+    ui_label_set_sectors(mx4sio_size_lbl, ICON_SD " ", mx4sio_sectors);
+    ui_label_set_sectors(mx4sio_read_lbl, "", mx4sio_blocks_read);
+    ui_label_set_sectors(mx4sio_write_lbl, "", mx4sio_blocks_written);
+    if (mx4sio_write_errors)
+        lv_label_set_text_fmt(mx4sio_message, "Write errors: %lu", (unsigned long)mx4sio_write_errors);
+    else
+        lv_label_set_text_static(mx4sio_message, "MX4SIO Mode");
+    shown_sectors = mx4sio_sectors;
+    shown_read = mx4sio_blocks_read;
+    shown_written = mx4sio_blocks_written;
+    shown_write_errors = mx4sio_write_errors;
+}
+
+void gui_mx4sio(bool active) {
+    if (mx4sio_active == active)
+        return;
+    mx4sio_active = active;
+    input_flush();
+    wait_button_release = true;
+    if (active) {
+        remove_splash_version();
+        mx4sio_force_update = true;
+        ui_goto_screen(scr_mx4sio);
+    } else {
+        ui_state = UI_STATE_MAIN;
+        refresh_gui = true;
+        gui_menu_refresh_modes();
+        ui_goto_screen(scr_main);
+    }
+    oled_update_last_action_time();
+}
+#endif
+
 static void create_ui(void) {
     lv_style_init(&style_inv);
     lv_style_set_bg_opa(&style_inv, LV_OPA_COVER);
@@ -893,6 +1050,9 @@ static void create_ui(void) {
 
     create_nav();
     create_main_screen();
+#if WITH_MX4SIO
+    create_mx4sio_screen();
+#endif
 #if WITH_DEVLINK
     create_devlink_screen();
 #endif
@@ -943,9 +1103,9 @@ void gui_init(void) {
         log(LOG_INFO, "lv_init done \n");
 
         static lv_disp_draw_buf_t disp_buf;
-        /* Sixteen rows at a time. The OLED driver retains the complete 1-bit frame. */
+        /* Eight rows at a time. The OLED driver retains the complete 1-bit frame. */
         _Static_assert(sizeof(lv_color_t) == 1, "The OLED flush uses 8-bit LVGL pixels");
-        static lv_color_t draw_buf[DISPLAY_WIDTH * 16];
+        static lv_color_t draw_buf[DISPLAY_WIDTH * 8];
         lv_disp_draw_buf_init(&disp_buf, draw_buf, NULL, ARRAY_SIZE(draw_buf));
 
         static lv_disp_drv_t disp_drv;
@@ -1014,6 +1174,16 @@ void gui_do_ps2_card_switch(void) {
 }
 
 void gui_task(void) {
+#if WITH_MX4SIO
+    if (mx4sio_active) {
+        update_mx4sio_screen(mx4sio_force_update);
+        mx4sio_force_update = false;
+        if (!wait_button_release)
+            input_update_display(g_navbar);
+        gui_tick();
+        return;
+    }
+#endif
     if (usb_screen) {
         input_flush();
         oled_update_last_action_time();

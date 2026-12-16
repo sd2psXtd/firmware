@@ -43,6 +43,10 @@ void settings_set_mode(int mode) { if (mode == MODE_PS1 || mode == MODE_PS2) sim
 bool settings_get_mca_enabled(void) { return sim.mca; }
 int settings_get_usb_mode(bool current) { (void)current; return sim.mca ? USB_MODE_MCA : USB_MODE_UART; }
 void settings_set_usb_mode(int mode) { if (mode != USB_MODE_MASS) sim.mca = mode == USB_MODE_MCA; }
+#if WITH_MX4SIO
+bool settings_get_mx4sio(void) { return sim.mx4sio; }
+void settings_set_mx4sio(bool enabled) { sim.mx4sio = enabled; }
+#endif
 bool settings_get_tap_switches_card(void) { return sim.tap_switches_card; }
 void settings_set_tap_switches_card(bool enabled) { sim.tap_switches_card = enabled; }
 int settings_get_ps2_variant(void) { return sim.variant; }

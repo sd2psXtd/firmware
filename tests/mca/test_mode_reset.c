@@ -23,6 +23,8 @@ static size_t written_ini_length;
 static const char *ini_mode, *ini_usb, *ini_mca;
 /* Parse what the firmware last wrote instead of the fixed keys above. */
 static bool ini_follows_writes;
+static bool fail_open, fail_close;
+static int fail_write_after = -1;
 
 /* An edit made to settings.ini on a computer: replace the last occurrence. */
 static void ini_edit(const char *old, const char *new) {
@@ -63,22 +65,37 @@ int sd_exists(const char *path) { (void)path; assert(sd_mounted); return 1; }
 int sd_mkdir(const char *path) { (void)path; return 0; }
 int sd_open(const char *path, int flags) {
     (void)path;
+    if ((flags & O_TRUNC) && fail_open)
+        return -1;
     if (flags & O_TRUNC) {
         written_ini_length = 0;
         written_ini[0] = '\0';
     }
     return 1;
 }
-int sd_close(int fd) { (void)fd; return 0; }
+int sd_close(int fd) { (void)fd; return fail_close ? -1 : 0; }
 int sd_write(int fd, void *value, size_t length) {
     (void)fd;
     assert(sd_mounted);
+    if (fail_write_after == 0) {
+        size_t partial = length / 2;
+        memcpy(written_ini + written_ini_length, value, partial);
+        written_ini_length += partial;
+        written_ini[written_ini_length] = '\0';
+        return (int)partial;
+    }
+    if (fail_write_after > 0)
+        --fail_write_after;
     assert(written_ini_length + length < sizeof(written_ini));
     memcpy(written_ini + written_ini_length, value, length);
     written_ini_length += length;
     written_ini[written_ini_length] = '\0';
     ++ini_writes;
     return (int)length;
+}
+int sd_write_once(int fd, const void *value, uint32_t length, uint32_t *written) {
+    *written = sd_write(fd, (void *)value, length);
+    return *written == length ? 0 : -1;
 }
 int ini_parse_sd_file(int fd, ini_handler handler, void *user) {
     (void)fd;
@@ -307,6 +324,38 @@ static void check_late_mount(int usb_mode) {
     ini_follows_writes = false;
 }
 
+static void check_failed_sync_retries(void) {
+    for (int failure = 0; failure < 3; ++failure) {
+        load_persistent_usb_mode(MODE_PS1, USB_MODE_DEVLINK);
+        ini_follows_writes = true;
+        sd_mounted = sd_inserted = false;
+        settings_set_mode(MODE_PS2);
+        settings_set_ps2_cardsize(16);
+        settings_init();
+        sd_inserted = true;
+        fail_open = failure == 0;
+        fail_write_after = failure == 1 ? 2 : -1;
+        fail_close = failure == 2;
+        settings_prepare_session();
+        assert(settings_get_mode(false) == MODE_PS2);
+        assert(settings_get_ps2_cardsize() == 16);
+        /* A fresh boot must retry without importing a truncated file. */
+        settings_init();
+        unsigned reads = ini_reads;
+        fail_open = fail_close = false;
+        fail_write_after = -1;
+        settings_prepare_session();
+        assert(ini_reads == reads);
+        assert(strstr(written_ini, "Mode=PS2\n"));
+        assert(strstr(written_ini, "CardSize=16\n"));
+        settings_init();
+        settings_prepare_session();
+        assert(settings_get_mode(false) == MODE_PS2);
+        assert(settings_get_ps2_cardsize() == 16);
+        ini_follows_writes = false;
+    }
+}
+
 /* Without changes made in between, a mounted card's settings.ini wins. */
 static void check_ini_wins_when_synced(void) {
     load_persistent_usb_mode(MODE_PS1, USB_MODE_UART);
@@ -397,6 +446,7 @@ int main(void) {
     check_late_mount(USB_MODE_MCA);
     check_late_mount(USB_MODE_MASS);
     check_ini_wins_when_synced();
+    check_failed_sync_retries();
 #else
     check_disabled_devlink();
 #endif

@@ -69,6 +69,9 @@ static const struct {
 #define CONTRAST_OPTIONS 10U
 
 /* Only one option submenu can own rows at a time. */
+#if WITH_MX4SIO
+static lv_obj_t *mx4sio_warning, *mx4sio_status;
+#endif
 static lv_obj_t *option_page;
 static lv_obj_t *option_labels[CONTRAST_OPTIONS];
 
@@ -497,10 +500,36 @@ static void evt_set_display_vcomh(lv_event_t *event) {
 }
 #endif
 
+#if WITH_MX4SIO
+static void evt_mx4sio_open(lv_event_t *event) {
+    (void)event;
+    lv_label_set_text_static(mx4sio_status, "Card mode off\nPS2 uses SD");
+}
+
+static void evt_mx4sio_start(lv_event_t *event) {
+    (void)event;
+    if (settings_get_usb_mode(true) != USB_MODE_UART ||
+        settings_get_usb_mode(false) != USB_MODE_UART)
+        lv_label_set_text_static(mx4sio_status, "Set USB Mode\nto Normal first");
+    else if (!sd_is_initialized())
+        lv_label_set_text_static(mx4sio_status, "SD card required");
+    else {
+        lv_label_set_text_static(mx4sio_status, "Starting...");
+        settings_set_mx4sio(true);
+    }
+}
+#endif
+
 static void build_mode(lv_obj_t *page) {
     int mode = settings_get_mode(false);
     create_choice(page, "PS1", mode == MODE_PS1, evt_switch_mode, MODE_PS1);
     create_choice(page, "PS2", mode == MODE_PS2, evt_switch_mode, MODE_PS2);
+#if WITH_MX4SIO
+    lv_obj_t *row = ui_menu_cont_create_nav(page);
+    ui_label_create_grow(row, "  MX4SIO");
+    lv_obj_add_event_cb(row, evt_mx4sio_open, LV_EVENT_CLICKED, NULL);
+    ui_menu_set_load_page_event(menu, row, mx4sio_warning);
+#endif
     /* In DevLink USB mode this selects the bus DevLink runs on. */
 }
 
@@ -587,6 +616,11 @@ static void clear_option_page(void) {
 
 void gui_menu_collect(void) {
     /* Back and menu-exit callbacks can still touch the outgoing page. */
+#if WITH_MX4SIO
+    if (option_page == mode_menu.page && lv_scr_act() == scr_menu &&
+        ui_menu_get_cur_main_page(menu) == mx4sio_warning)
+        return;
+#endif
     if (option_page && (lv_scr_act() != scr_menu || ui_menu_get_cur_main_page(menu) != option_page))
         clear_option_page();
 }
@@ -644,6 +678,19 @@ void gui_menu_create(lv_obj_t *screen) {
     scr_menu = screen;
 
     menu = ui_menu_create(scr_menu);
+#if WITH_MX4SIO
+    mx4sio_warning = ui_menu_subpage_create(menu, "MX4SIO?");
+    lv_obj_t *mx_row = ui_menu_cont_create(mx4sio_warning);
+    mx4sio_status = ui_label_create(mx_row, "");
+    lv_obj_set_width(mx4sio_status, LV_PCT(100));
+    lv_obj_set_style_text_align(mx4sio_status, LV_TEXT_ALIGN_CENTER, 0);
+    mx_row = ui_menu_cont_create_nav(mx4sio_warning);
+    ui_label_create(mx_row, "Start");
+    lv_obj_add_event_cb(mx_row, evt_mx4sio_start, LV_EVENT_CLICKED, NULL);
+    mx_row = ui_menu_cont_create_nav(mx4sio_warning);
+    ui_label_create(mx_row, "Back");
+    lv_obj_add_event_cb(mx_row, evt_go_back, LV_EVENT_CLICKED, NULL);
+#endif
     lv_obj_add_flag(menu, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_set_size(menu, lv_disp_get_hor_res(NULL), lv_disp_get_ver_res(NULL) - 2);
     /* Page titles live in the menu's fixed header so they stay visible while a page scrolls.

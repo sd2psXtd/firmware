@@ -49,7 +49,24 @@ typedef struct {
 } fs_handle_t;
 
 /* Core 0 owns storage execution; Core 1 prepares requests and consumes results. */
+#if WITH_PSRAM
+/* After the dirty heap and READ_AT ring, before the PS2 dirty bitmap.
+ * Reinitialized on every PS1 entry. No handle survives mode teardown. */
+typedef struct __attribute__((may_alias)) {
+    volatile ps1_mmce_fs_op_data_t op;
+    fs_handle_t handles[PS1_MMCE_FS_MAX_HANDLES];
+    fs_handle_t views[PS1_MMCE_FS_MAX_VIEWS];
+} fs_workspace_t;
+#define FS_WORK_OFFSET (FS_RA_OFFSET + FS_RA_SIZE)
+#define FS_WORK (*(fs_workspace_t *)(void *)((uint8_t *)&bigmem + FS_WORK_OFFSET))
+#define fs_op_data (FS_WORK.op)
+#define fs_handles (FS_WORK.handles)
+#define fs_views (FS_WORK.views)
+#else
 static volatile ps1_mmce_fs_op_data_t fs_op_data;
+static fs_handle_t fs_handles[PS1_MMCE_FS_MAX_HANDLES];
+static fs_handle_t fs_views[PS1_MMCE_FS_MAX_VIEWS];
+#endif
 static _Atomic uint32_t fs_operation;
 static volatile bool fs_abort_request;
 static volatile bool fs_abort_in_progress;
@@ -61,8 +78,6 @@ static bool fs_read_origin_valid;
 
 critical_section_t ps1_mmce_fs_crit;
 
-static fs_handle_t fs_handles[PS1_MMCE_FS_MAX_HANDLES];
-static fs_handle_t fs_views[PS1_MMCE_FS_MAX_VIEWS];
 static ps1_mmce_fs_ra_t fs_ra;
 
 #if WITH_PSRAM
@@ -71,7 +86,7 @@ static ps1_mmce_fs_ra_t fs_ra;
 #define FS_RA_OFFSET 4096U
 #define FS_RA_SIZE   16384U
 _Static_assert(sizeof(((bigmem_t*)0)->ps1) <= FS_RA_OFFSET, "READ_AT ring overlaps bigmem.ps1");
-_Static_assert(sizeof(bigmem_t) >= FS_RA_OFFSET + FS_RA_SIZE, "bigmem too small for the READ_AT ring");
+_Static_assert(FS_WORK_OFFSET + sizeof(fs_workspace_t) <= sizeof(bigmem.ps2.dirty_heap), "PS1 workspace overlaps dirty bitmap");
 #else
 #define FS_RA_SIZE (PS1_MMCE_FS_BUFFER_COUNT * PS1_MMCE_FS_BLOCK_SIZE)
 #endif
@@ -1194,6 +1209,7 @@ void ps1_mmce_fs_card_switch(void) {
 void ps1_mmce_fs_reset(void) {
     fs_end_abandoned_operation();
     fs_close_all_handles();
+    fs_initialized = false;
 }
 
 // Core 1

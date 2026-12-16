@@ -6,6 +6,9 @@
 typedef struct {
     int mode;              /* MODE_PS1 / MODE_PS2 */
     bool mca;              /* USB Mode = PS3 */
+#if WITH_MX4SIO
+    bool mx4sio;           /* Saved MX4SIO mode requested */
+#endif
     int variant;           /* PS2_VARIANT_* */
     int magicgate;         /* 0 = no CIV deployed */
     uint32_t card_size;    /* PS2 card size in bytes */

@@ -6,10 +6,10 @@ on:
       - '*'
       - '!nightly-*'
     branches:
-      - '*'
+      - '**'
   pull_request:
     branches:
-      - '*'
+      - '**'
 
 env:
   # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
@@ -22,6 +22,23 @@ jobs:
     - uses: actions/checkout@v4
     - name: Test PS1 backend lifecycle
       run: sh tests/ps1/run_tests.sh
+    - uses: actions/checkout@v4
+      with:
+        repository: sd2psXtd/ps1-mmce
+        ref: 2bce8cd83a3e4969693e6a754cb7a46bdbf26600
+        path: ps1-mmce
+    - name: Test MMCE disc images with and without PSRAM
+      env:
+        MMCE_DISC_TOOL: ${{ github.workspace }}/ps1-mmce/tools/mmce_disc.py
+      run: sh tests/ps1/mmce_image/run.sh
+
+  test_mx4sio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@v4
+    - run: python3 tests/mx4sio/test_select.py
+    - run: python3 tests/mx4sio/test_protocol.py
 
   test_mca:
     runs-on: ubuntu-latest
@@ -51,7 +68,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    #needs: create_release
     strategy:
       matrix:
         target: [SD2PSX, SD2PSXlite, PMC+, PMCZero, PSXMemCard]
@@ -102,13 +118,15 @@ jobs:
           cmake -B "$GITHUB_WORKSPACE/build" -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} -DDEBUG_USB_UART:BOOL=${{ matrix.debug }} -DVARIANT:STRING=${{ matrix.target }} -DDEBUG_STARTUP_DELAY=${{ matrix.delay }}  -G "Unix Makefiles"
           cmake --build "$GITHUB_WORKSPACE/build"
 
-    - name: Test GUI startup
-      # Runs the LVGL GUI from the built ELF in an emulated Cortex-M0+.
-      if: matrix.target == 'SD2PSX'
+    - name: Check RAM, card workspace and GUI startup
       run: |
           python3 -m venv /tmp/gui-venv
           /tmp/gui-venv/bin/pip install --quiet unicorn pyelftools
-          /tmp/gui-venv/bin/python tests/msc/test_gui_startup.py "build/${{ matrix.filename }}${{ matrix.ext == '-debug.uf2' && '-debug' || '' }}.elf"
+          elf="build/${{ matrix.filename }}${{ matrix.ext == '-debug.uf2' && '-debug' || '' }}.elf"
+          /tmp/gui-venv/bin/python tests/test_firmware_ram.py "$elf"
+          if [[ "${{ matrix.target }}" == SD2PSX ]]; then
+            /tmp/gui-venv/bin/python tests/msc/test_gui_startup.py "$elf"
+          fi
 
     - name: Upload variants artifact
       uses: actions/upload-artifact@v4
@@ -119,7 +137,7 @@ jobs:
 
   create_release:
     if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
-    needs: [build, test_ps1, test_mca]
+    needs: [build, test_ps1, test_mca, test_usb, test_mx4sio]
     runs-on: ubuntu-latest
     steps:
     - name: Set release version

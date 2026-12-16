@@ -419,6 +419,15 @@ extern "C" int sd_seek64(int fd, int64_t offset, int whence) {
     return 1;
 }
 
+extern "C" bool sd_get_raw_cid(uint8_t out[16]) {
+    static_assert(sizeof(cid_t) == 16, "cid_t must be the raw CID register");
+    cid_t cid;
+    if (!sd.card() || !sd.card()->readCID(&cid))
+        return false;
+    memcpy(out, &cid, sizeof(cid));
+    return true;
+}
+
 extern "C" sd_cid_t sd_get_CID(void) {
     cid_t cid;
     sd_cid_t out_cid = {};

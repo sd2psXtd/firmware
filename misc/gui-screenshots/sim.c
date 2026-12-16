@@ -69,6 +69,34 @@ int main(int argc, char **argv) {
     defaults();
     gui_init();
 
+#if WITH_MX4SIO
+    step(GUI_SCREEN_IMAGE_TIMEOUT_US / 1000 + 100);
+    open_menu();
+    key(INPUT_KEY_ENTER);
+    key(INPUT_KEY_NEXT); /* Boot Mode opens with the saved PS2 row focused. */
+    shot("mx4sio-menu");
+    key(INPUT_KEY_ENTER);
+    shot("mx4sio-confirm");
+    key(INPUT_KEY_ENTER);
+    if (!settings_get_mx4sio()) {
+        fputs("MX4SIO confirmation did not request the mode\n", stderr);
+        return 1;
+    }
+    const uint32_t sectors = 64u * 1024u * 2048u;
+    gui_mx4sio_status(sectors, 0, 0, 0);
+    gui_mx4sio(true);
+    shot("mx4sio-active");
+    gui_mx4sio_status(sectors, 12u * 2048u, 0, 0);
+    step(250);
+    shot("mx4sio-reading");
+    gui_mx4sio_status(sectors, 12u * 2048u, 4u * 2048u, 0);
+    step(250);
+    shot("mx4sio-writing");
+    key(INPUT_KEY_MENU);
+    shot("mx4sio-session-menu");
+    return 0;
+#endif
+
     /* Boot splash with the version, before the splash timeout. */
     step(500);
     shot("splash");

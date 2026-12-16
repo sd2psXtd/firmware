@@ -13,6 +13,7 @@ set(CMAKE_CXX_STANDARD 17)
 option(SD2PSX_WITH_PSRAM "Build SD2PSX with PSRAM support" ON)
 option(SD2PSX_WITH_GUI   "Build SD2PSX with GUI support" ON)
 option(SD2PSX_WITH_LED   "Build SD2PSX with LED support" OFF)
+option(SD2PSX_WITH_MX4SIO "Build experimental MX4SIO mode" ON)
 option(DEBUG_USB_UART "Activate UART over USB for debugging" OFF)
 
 # variants
@@ -85,6 +86,15 @@ if (SD2PSX_WITH_DEVLINK)
         "PIN_PSX_ACK=${PIN_PSX_ACK};PIN_PSX_SEL=${PIN_PSX_SEL};PIN_PSX_CLK=${PIN_PSX_CLK};PIN_PSX_CMD=${PIN_PSX_CMD};PIN_PSX_DAT=${PIN_PSX_DAT}")
 endif()
 
+if (SD2PSX_WITH_MX4SIO)
+    target_sources(${TARGET_NAME} PRIVATE src/mx4sio/mx4sio.c src/mx4sio/mx4sio_card.c)
+    target_link_libraries(${TARGET_NAME} PRIVATE hardware_dma)
+    configure_file(src/mx4sio/mx4sio_spi.pio ${CMAKE_CURRENT_BINARY_DIR}/mx4sio/mx4sio_spi.pio)
+    pico_generate_pio_header(${TARGET_NAME} ${CMAKE_CURRENT_BINARY_DIR}/mx4sio/mx4sio_spi.pio)
+    set_source_files_properties(src/mx4sio/mx4sio_card.c PROPERTIES COMPILE_DEFINITIONS
+        "PIN_PSX_ACK=${PIN_PSX_ACK};PIN_PSX_SEL=${PIN_PSX_SEL};PIN_PSX_CLK=${PIN_PSX_CLK};PIN_PSX_CMD=${PIN_PSX_CMD};PIN_PSX_DAT=${PIN_PSX_DAT}")
+endif()
+
 # See __wrap_dcd_edpt_clear_stall in src/usb/usb_dcd_clear_stall.c.
 target_sources(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/usb/usb_dcd_clear_stall.c)
 target_link_options(${TARGET_NAME} PRIVATE -Wl,--wrap=dcd_edpt_clear_stall)
@@ -108,7 +118,13 @@ target_link_libraries(${TARGET_NAME}
 )
 
 add_dependencies(${TARGET_NAME} gamedb)
-set_target_properties(${TARGET_NAME} PROPERTIES PICO_TARGET_LINKER_SCRIPT ${CMAKE_SOURCE_DIR}/memmap_custom.ld)
+# The linker reserves the PS1 card image on boards without external RAM.
+if (NOT SD2PSX_WITH_PSRAM)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/misc/card_cache.ld" CARD_CACHE_LAYOUT)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS misc/card_cache.ld)
+endif()
+configure_file(memmap_custom.ld "${CMAKE_CURRENT_BINARY_DIR}/firmware.ld" @ONLY)
+set_target_properties(${TARGET_NAME} PROPERTIES PICO_TARGET_LINKER_SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/firmware.ld")
 
 # Common Lib
 
@@ -121,6 +137,10 @@ add_library(sd2psx_common STATIC
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/bigmem.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/card_config.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/serial_input.c)
+
+if (NOT SD2PSX_WITH_PSRAM)
+    target_compile_definitions(sd2psx_common PUBLIC LINKER_CARD_CACHE=1)
+endif()
 
 target_include_directories(sd2psx_common
                 PUBLIC
@@ -149,7 +169,8 @@ target_compile_options(sd2psx_common
 
 target_compile_definitions(sd2psx_common PUBLIC
                             USE_SPI_ARRAY_TRANSFER=1
-                            WITH_DEVLINK=$<BOOL:${SD2PSX_WITH_DEVLINK}>)
+                            WITH_DEVLINK=$<BOOL:${SD2PSX_WITH_DEVLINK}>
+                            WITH_MX4SIO=$<BOOL:${SD2PSX_WITH_MX4SIO}>)
 if (SD2PSX_WITH_PSRAM)
     target_compile_definitions(sd2psx_common PUBLIC "WITH_PSRAM=1")
 endif()

@@ -14,6 +14,8 @@ typedef union {
         uint8_t dirty_map[8 * 1024 * 1024 / 512 / 8];
     } ps2;
     #endif
+    /* MX4SIO mode: laid out in mx4sio/mx4sio_internal.h */
+    uint64_t mx4sio[3 * 1024 / 8]; /* no larger than ps1 */
 
 } bigmem_t;
 

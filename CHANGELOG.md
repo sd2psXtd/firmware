@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 - Unreleased
+## 2.0.0-rc1 - 2026-12-16
 
 ### Features
 
@@ -8,11 +8,14 @@
 - Added the PS1 MMCE filesystem protocol (MFS1 1.0) for PS1 software built with the [ps1-mmce](https://github.com/sd2psXtd/ps1-mmce) SDK, including positionless reads (READ_AT), fast ACK and the GET_CARD_NAME command. Open files stay open across card switches; the optional CLOSE_ALL command releases every handle, e.g. those a crashed program left open.
 - Added experimental PS1 disc image support: single-file `.mmcd` images with table of contents, subchannel Q overrides and blob views.
 - Added the experimental DevLink Mode, a PS1/PS2 development bridge on a second USB serial port. Select it with **USB Mode → DevLink** or `set mode devlink [ps1|ps2]`. It runs on the bus of the saved Boot Mode. DevLink is included in the SD2PSX firmware only.
-- Added the `set mode normal` serial command to leave PS3 or DevLink USB mode.
+- Added experimental, read/write MX4SIO mode to expose the physical SD card to a PS2, ported from FlipperMCE's SDGecko Mode. All release builds include it. Select it from **Boot Mode** or with `set mode mx4sio`. The selection is saved across reboots. Physical PS2 validation is pending. Back up the card first. A failed final write may appear successful to the PS2 driver.
+- Added the `set mode normal` serial command to leave PS3, DevLink, or MX4SIO mode.
 - Added CMake presets for all firmware variants.
 
 ### Fixes
 
+- Fixed unnecessary PS1 and PS2 card reloads when a channel button leaves the selected channel unchanged.
+- Retry failed settings saves after a reboot, including short writes and errors closing the file. An incomplete file no longer overrides the saved settings.
 - Settings changed while no SD card is mounted are now kept and written to `settings.ini` when the card mounts, instead of being overwritten by the file. This also holds across a power cycle before the card mounts.
 - SD mounting is retried on mode changes.
 - Fixed USB mass storage disconnecting on macOS after a USB port reset. Raw SD accesses in mass storage mode no longer wait forever for a busy card.
@@ -22,6 +25,7 @@
 
 ### Changed behavior
 
+- Reduced SRAM usage by sharing buffers between mutually exclusive modes. On boards without PSRAM, the firmware restores PS2 and MX4SIO code from flash when leaving PS1 card emulation.
 - `settings.ini` stores the USB mode as `USBMode=Normal|PS3|DevLink` instead of `MCA=ON|OFF`. `MCA=ON` is still read as `USBMode=PS3`. Firmware 1.5.x does not read `USBMode`; after a downgrade, select PS3 mode again if needed.
 
 ## 1.5.2 - 2026-11-25

@@ -1,4 +1,6 @@
 #include <serial_input.h>
+#include <string.h>
+#include <stdio.h>
 
 #if WITH_LED
 #include "led.h"
@@ -8,6 +10,7 @@
 #include "pico/bootrom.h"
 #include "flashmap.h"
 #include "hardware/clocks.h"
+#include "hardware/sync.h"
 #include "hardware/structs/bus_ctrl.h"
 
 #include "input.h"
@@ -18,6 +21,13 @@
 #endif
 #include "pico/time.h"
 #include "sd.h"
+#if WITH_MX4SIO
+#include "mx4sio/mx4sio.h"
+#if WITH_GUI
+#include "gui.h"
+#include "oled.h"
+#endif
+#endif
 #include "settings.h"
 #include "usb/usb_session.h"
 #include "usb/usb_storage.h"
@@ -92,7 +102,87 @@ static const run_mode_t run_mode_storage = {"USB storage", usb_storage_init, usb
 static const run_mode_t run_mode_devlink = {"DevLink", devlink_mode_init, devlink_mode_task, devlink_mode_deinit};
 #endif
 
+#if WITH_MX4SIO
+/* Match the PS2 card-switch delay so the console can observe the old
+ * device's absence before the other protocol starts responding. */
+#define MX4SIO_DISCONNECT_MS 500
+static bool mx4sio_owns_sd;
+
+#if WITH_GUI
+static void mx4sio_update_display(void) {
+    mx4sio_status_t status;
+    mx4sio_get_status(&status);
+    gui_mx4sio_status(status.sectors, status.blocks_read, status.blocks_written,
+                      status.write_errors);
+}
+#endif
+
+static void mx4sio_init(void) {
+#if WITH_GUI
+    gui_init();
+#endif
+    mx4sio_owns_sd = sd_unmount();
+    if (!mx4sio_owns_sd) {
+        puts("MX4SIO: SD handover failed");
+        return;
+    }
+
+    settings_save_mx4sio();
+    mx4sio_report_removed(); /* the PS2 sees the card being inserted */
+    sleep_ms(MX4SIO_DISCONNECT_MS);
+    if (!mx4sio_start()) {
+        puts("MX4SIO: SD setup failed");
+        return;
+    }
+#if WITH_GUI
+    mx4sio_update_display();
+    gui_mx4sio(true);
+#endif
+}
+
+static bool mx4sio_runnable(void) {
+    if (!mx4sio_is_running()) {
+        settings_set_mx4sio(false);
+        return false;
+    }
+    if (mx4sio_exit_requested()) {
+        puts("MX4SIO: exit command from the PS2");
+        settings_set_mx4sio(false);
+        return false;
+    }
+    if (!settings_get_mx4sio())
+        return false;
+#if WITH_GUI
+    mx4sio_update_display();
+    input_task();
+    gui_task();
+    oled_task();
+#endif
+    if (!settings_get_mx4sio())
+        return false;
+    mx4sio_task();
+    return true;
+}
+
+static void mx4sio_deinit(void) {
+    bool was_running = mx4sio_is_running();
+    mx4sio_stop();
+    settings_save_mx4sio();
+    if (mx4sio_owns_sd && (!sd_sync_device() || !sd_remount()))
+        fatal(ERR_SDCARD, "MX4SIO: SD remount failed");
+    if (was_running)
+        sleep_ms(MX4SIO_DISCONNECT_MS);
+#if WITH_GUI
+    gui_mx4sio(false);
+#endif
+}
+static const run_mode_t run_mode_mx4sio = {"MX4SIO", mx4sio_init, mx4sio_runnable, mx4sio_deinit};
+#endif
 static const run_mode_t *select_run_mode(int usb_mode) {
+#if WITH_MX4SIO
+    if (usb_mode == USB_MODE_UART && settings_get_mx4sio())
+        return &run_mode_mx4sio;
+#endif
     switch (usb_mode) {
         case USB_MODE_MASS: return &run_mode_storage;
 #if WITH_DEVLINK
@@ -101,6 +191,21 @@ static const run_mode_t *select_run_mode(int usb_mode) {
         default: return settings_get_mode(true) == MODE_PS2 ? &run_mode_ps2 : &run_mode_ps1;
     }
 }
+
+#ifdef LINKER_CARD_CACHE
+/* Called with core 1 stopped, before any PS2 or MX4SIO backend starts.
+ * A PS1 session may have replaced all 128 KiB with card contents. */
+static __attribute__((noinline)) void restore_card_workspace(void) {
+    extern uint8_t __card_code_source[], __card_code_start[], __card_code_end[];
+    extern uint8_t __card_scratch_start[], __card_scratch_end[];
+    memcpy(__card_code_start, __card_code_source,
+           (uintptr_t)__card_code_end - (uintptr_t)__card_code_start);
+    memset(__card_scratch_start, 0,
+           (uintptr_t)__card_scratch_end - (uintptr_t)__card_scratch_start);
+    __dsb();
+    __isb();
+}
+#endif
 
 int main() {
     int mhz = 240;
@@ -150,6 +255,10 @@ int main() {
         const run_mode_t *mode = select_run_mode(usb_session_get_mode());
         QPRINTF("Starting %s mode...\n", mode->name);
 
+#ifdef LINKER_CARD_CACHE
+        if (mode != &run_mode_ps1)
+            restore_card_workspace();
+#endif
         /* Enumerate as early as possible. Class requests are only handled
          * from usb_session_poll(), i.e. after mode->init() has finished (SD
          * handover for mass storage, card backend for MCA). */

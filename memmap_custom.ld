@@ -119,11 +119,13 @@ SECTIONS
     . = ALIGN(4);
 
     /* End of .text-like segments */
-    __etext = .;
+    __etext = LOADADDR(.data);
 
    .ram_vector_table (COPY): {
         *(.ram_vector_table)
     } > RAM
+
+    @CARD_CACHE_LAYOUT@
 
     .data : {
         __data_start__ = .;
