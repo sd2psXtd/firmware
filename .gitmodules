@@ -1,12 +1,12 @@
 [submodule "ext/pico-sdk"]
 	path = ext/pico-sdk
 	url = https://github.com/raspberrypi/pico-sdk.git
-[submodule "ext/lvgl"]
-	path = ext/lvgl
-	url = https://github.com/lvgl/lvgl.git
 [submodule "ext/ESP8266SdFat"]
 	path = ext/ESP8266SdFat
 	url = https://github.com/sd2psXtd/ESP8266SdFat.git
 [submodule "ext/unidecode"]
 	path = ext/unidecode
 	url = https://github.com/avian2/unidecode.git
+[submodule "ext/mce_common"]
+	path = ext/mce_common
+	url = https://github.com/sd2psXtd/mce_common.git

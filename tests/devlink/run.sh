@@ -11,7 +11,7 @@ for test in bridge cdc cdc_psram; do
     fi
     [ "$test" = cdc_psram ] && psram=1
     "${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
-        -DWITH_PSRAM=$psram -DDL_LINK_SLOTS=4 -Itests/devlink/stubs -Isrc -Isrc/devlink -Isrc/devlink/protocol -Isrc/usb \
+        -DWITH_PSRAM=$psram -DDL_LINK_SLOTS=4 -Itests/devlink/stubs -Isrc -Iext/mce_common/psram -Isrc/devlink -Isrc/devlink/protocol -Isrc/usb \
         "$@" src/devlink/bridge.c src/bigmem.c src/devlink/protocol/frame.c src/devlink/protocol/link.c \
         -o "$work_dir/test_$test"
     "$work_dir/test_$test"

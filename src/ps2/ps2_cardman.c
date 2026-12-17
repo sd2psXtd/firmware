@@ -16,7 +16,7 @@
 #include "pico/platform.h"
 #if WITH_PSRAM
     #include "ps2_dirty.h"
-    #include "psram/psram.h"
+    #include "psram.h"
 #endif
 #include "sd.h"
 #include "settings.h"

@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 #include "hardware/flash.h"
-#include "wear_leveling/wear_leveling_rp2040_flash_config.h"
+#include "wear_leveling_rp2040_flash_config.h"
 
 extern uint flash_capacity;
 extern uint flash_border;

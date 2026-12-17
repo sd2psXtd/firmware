@@ -112,3 +112,30 @@ void tud_cdc_line_coding_cb(uint8_t interface_number, cdc_line_coding_t const *c
     if (interface_number == 0 && coding->bit_rate == 1200 && usb_session_reset_allowed())
         rom_reset_usb_boot_extra(-1, 0, false);
 }
+
+static void restart_cdc_transfer(void *context) {
+    uint8_t ep = (uintptr_t)context;
+    uint8_t instance = (ep == CDC_EP_OUT || ep == CDC_EP_IN) ? 0 : 1;
+    if (ep & TUSB_DIR_IN_MASK) {
+        tud_cdc_n_write_flush(instance);
+    } else {
+        /* Re-arm via the CDC driver without reading or flushing queued input. */
+        uint8_t unused;
+        tud_cdc_n_read(instance, &unused, 0);
+    }
+}
+
+/* MSC and MCA handle endpoint recovery in their class drivers. CDC ignores
+ * the standard request, so rearm it once TinyUSB clears its busy flag. */
+void mce_usb_halt_cleared(uint8_t rhport, uint8_t ep_addr) {
+    (void)rhport;
+    if (session_usb_mode == USB_MODE_MCA)
+        return;
+    bool restart = ep_addr == CDC_EP_OUT || ep_addr == CDC_EP_IN;
+#if WITH_DEVLINK
+    if (session_usb_mode == USB_MODE_DEVLINK)
+        restart |= ep_addr == DEVLINK_EP_OUT || ep_addr == DEVLINK_EP_IN;
+#endif
+    if (restart)
+        usbd_defer_func(restart_cdc_transfer, (void *)(uintptr_t)ep_addr, false);
+}

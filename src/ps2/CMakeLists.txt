@@ -38,10 +38,9 @@ target_link_libraries(ps2_card PRIVATE
 
 if (SD2PSX_WITH_PSRAM)
     target_link_libraries(ps2_card PRIVATE
-            psram)
+            mce_psram)
     target_sources(ps2_card PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/ps2_dirty.c)
-    pico_generate_pio_header(ps2_card ${CMAKE_CURRENT_LIST_DIR}/../psram/qspi.pio)
 endif()
 
 

@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
+    - run: git submodule update --init --depth 1 ext/mce_common
     - name: Test PS1 backend lifecycle
       run: sh tests/ps1/run_tests.sh
     - uses: actions/checkout@v4
@@ -45,6 +46,7 @@ jobs:
     timeout-minutes: 5
     steps:
     - uses: actions/checkout@v4
+    - run: git submodule update --init --depth 1 ext/mce_common
     - name: Test MCA transport and memory-card commands
       run: sh tests/mca/run_tests.sh
 
@@ -53,6 +55,7 @@ jobs:
     timeout-minutes: 5
     steps:
     - uses: actions/checkout@v4
+    - run: git submodule update --init --depth 1 ext/mce_common
     - name: Test DevLink bridge and CDC backlog
       run: sh tests/devlink/run.sh
     - name: Test USB mass storage

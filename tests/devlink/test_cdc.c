@@ -24,7 +24,7 @@ int usb_session_get_mode(void) {
 }
 
 #if WITH_PSRAM
-#include "psram/psram.h"
+#include "psram.h"
 static uint8_t psram_memory[256 * 256];
 static bool psram_stall;
 static unsigned psram_aborts;

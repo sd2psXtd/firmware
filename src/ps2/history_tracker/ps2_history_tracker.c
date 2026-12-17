@@ -20,7 +20,7 @@
 #include "pico/types.h"
 #include "ps2_cardman.h"
 #if WITH_PSRAM
-    #include "psram/psram.h"
+    #include "psram.h"
 #endif
 
 #if LOG_LEVEL_PS2_HT == 0

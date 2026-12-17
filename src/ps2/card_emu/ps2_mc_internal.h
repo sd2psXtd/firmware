@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../ps2_dirty.h"
-#include "psram/psram.h"
+#include "psram.h"
 #include "debug.h"
 #include "ps2_card_backend.h"
 

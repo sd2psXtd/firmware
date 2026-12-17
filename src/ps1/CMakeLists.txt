@@ -30,7 +30,7 @@ target_link_libraries(ps1_card
 
 if (SD2PSX_WITH_PSRAM)
     target_link_libraries(ps1_card PRIVATE
-            psram)
+            mce_psram)
 endif()
 
 configure_file(${CMAKE_CURRENT_LIST_DIR}/card_emu/ps1_mc_spi.pio ${CMAKE_CURRENT_BINARY_DIR}/ps1_mc_spi.pio)
