@@ -20,7 +20,7 @@ typedef struct {
     uint8_t ps2_channel;
     uint8_t ps1_boot_channel;
     uint8_t ps2_boot_channel;
-    uint8_t ps1_flags; // TODO: single bit options: freepsxboot, pocketstation, freepsxboot slot
+    uint8_t ps1_flags; // TODO: single bit options: freepsxboot, freepsxboot slot
     // TODO: more ps1 settings: model for freepsxboot
     uint8_t ps2_flags; // TODO: single bit options: autoboot
     uint8_t sys_flags; // TODO: single bit options: whether ps1 or ps2 mode, etc
