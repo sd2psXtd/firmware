@@ -107,7 +107,6 @@ void ps2_mmceman_fs_run(void)
         //Read async continuous until bytes_read == length
         case MMCEMAN_FS_READ:
             log(LOG_INFO, "Entering read loop, bytes read: %u len: %u\n", op_data.bytes_read, op_data.length);
-            mmceman_fs_abort_read = false;
 
             //Read requested length
             while (op_data.bytes_read < op_data.length)
@@ -134,7 +133,8 @@ void ps2_mmceman_fs_run(void)
 
                     //Failed to get requested amount
                     if (op_data.rv != (int)bytes_in_chunk) {
-                        op_data.bytes_read += op_data.rv;
+                        if (op_data.rv > 0)
+                            op_data.bytes_read += op_data.rv;
                         log(LOG_ERROR, "Failed to read %u bytes, got %i bytes\n", bytes_in_chunk, op_data.rv);
                         critical_section_enter_blocking(&mmceman_fs_crit);
                         op_data.chunk_state[op_data.head_idx] = CHUNK_STATE_INVALID; //Notify core0
@@ -381,6 +381,10 @@ int ps2_mmceman_fs_get_operation(void)
 
 void ps2_mmceman_fs_signal_operation(int op)
 {
+    /* Clear cancellation before publishing the new request. An abort
+     * between publication and the producer's first tick must survive. */
+    if (op == MMCEMAN_FS_READ)
+        mmceman_fs_abort_read = false;
     mmceman_fs_operation = op;
 }
 

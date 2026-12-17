@@ -8,6 +8,7 @@
 #include <string.h>
 
 bool tud_msc_test_unit_ready_cb(uint8_t);
+void tud_msc_capacity_cb(uint8_t, uint32_t *, uint16_t *);
 bool tud_msc_start_stop_cb(uint8_t, uint8_t, bool, bool);
 void tud_msc_scsi_complete_cb(uint8_t, const uint8_t[16]);
 int32_t tud_msc_scsi_cb(uint8_t, const uint8_t[16], void *, uint16_t);
@@ -37,9 +38,10 @@ void settings_set_usb_mode(int mode) { requested_mode = mode; }
 static int session_mode = USB_MODE_UART;
 int usb_session_get_mode(void) { return session_mode; }
 static bool sync_ok = true, mount_ok = true, io_ok = true, unmount_ok = true;
+static unsigned sync_calls;
 bool sd_unmount(void) { return unmount_ok; }
 bool sd_remount(void) { return mount_ok; }
-bool sd_sync_device(void) { return sync_ok; }
+bool sd_sync_device(void) { ++sync_calls; return sync_ok; }
 uint32_t sd_sector_count(void) { return 3; }
 bool sd_read_sector(uint32_t n, uint8_t *dst) {
     assert(n < 3);
@@ -57,15 +59,25 @@ void tud_msc_set_sense(uint8_t lun, uint8_t key, uint8_t asc, uint8_t ascq) {
 int main(void) {
     uint8_t buf[600], out[600], eject[16] = {0x1b, 0, 0, 0, 2};
     uint8_t sync[16] = {0x35};
+    uint32_t blocks;
+    uint16_t block_size;
     assert(!tud_msc_test_unit_ready_cb(0));
+    session_mode = USB_MODE_MASS;
+    assert(!tud_msc_test_unit_ready_cb(0));
+    tud_msc_capacity_cb(0, &blocks, &block_size);
+    assert(blocks == 0 && block_size == 512);
+    assert(tud_msc_scsi_cb(0, sync, NULL, 0) == -1);
+    assert(!tud_msc_start_stop_cb(0, 0, false, true));
+    assert(sync_calls == 0);
     unmount_ok = false;
     expect_failure(usb_storage_init);
     assert(!tud_msc_test_unit_ready_cb(0));
     unmount_ok = true;
     usb_storage_init();
     assert(usb_storage_task());
-    session_mode = USB_MODE_MASS;
     assert(tud_msc_test_unit_ready_cb(0));
+    tud_msc_capacity_cb(0, &blocks, &block_size);
+    assert(blocks == 3 && block_size == 512);
     memset(disk, 0x55, sizeof(disk));
     memset(buf, 0xab, sizeof(buf));
     assert(tud_msc_write10_cb(0, 0, 500, buf, sizeof(buf)) == 600);
@@ -91,6 +103,9 @@ int main(void) {
     assert(tud_msc_scsi_cb(0, sync, NULL, 0) == 0);
     assert(tud_msc_start_stop_cb(0, 0, false, true));
     assert(!tud_msc_test_unit_ready_cb(0) && usb_storage_task());
+    unsigned previous_syncs = sync_calls;
+    assert(tud_msc_start_stop_cb(0, 0, false, true));
+    assert(usb_storage_task() && sync_calls == previous_syncs);
     assert(tud_msc_write10_cb(0, 0, 0, buf, 512) == -1);
     uint8_t stop[16] = {0x1b};
     tud_msc_scsi_complete_cb(0, stop);
@@ -103,6 +118,7 @@ int main(void) {
     mount_ok = true;
     usb_storage_deinit();
     assert(requested_mode == saved_mode);
+    assert(!tud_msc_test_unit_ready_cb(0));
     session_mode = USB_MODE_UART;
     assert(!tud_msc_test_unit_ready_cb(0));
     requested_mode = USB_MODE_MASS;

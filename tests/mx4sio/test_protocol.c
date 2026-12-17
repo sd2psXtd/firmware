@@ -21,6 +21,7 @@ _Alignas(8) uint8_t cache[BIGMEM_CACHE_MIN_BYTES];
 static bool core1_initialised;
 static unsigned core0_every = 1; /* SD latency: one sector per N ticks */
 static unsigned tick_count;
+static bool stop_on_exit;
 
 static void sim_core1_poll(void) {
     if (!sim_core1_launched || sdg_core1_stopped)
@@ -43,6 +44,8 @@ static void sim_tick(void) {
         sim_core1_poll();
     if (++tick_count % core0_every == 0)
         mx4sio_task();
+    if (stop_on_exit && mx4sio_exit_requested() && mx4sio_is_running())
+        mx4sio_stop();
 }
 
 /* --------------------------------------------------------------- the bus */
@@ -500,9 +503,22 @@ static void test_single_block(void) {
 static void test_exit_command(void) {
     assert(send_cmd(CMD62, 0x12345678) == R1_ILLEGAL);
     assert(!mx4sio_exit_requested());
+    stop_on_exit = true; /* Core 0 acts on the request at the earliest opportunity. */
     assert(send_cmd(CMD62, SDGECKO_EXIT_ARG) == 0);
+    stop_on_exit = false;
+    assert(!mx4sio_is_running());
     assert(mx4sio_exit_requested());
-    printf("  CMD62 exit command\n");
+    stop();
+    start();
+    const uint32_t arg = SDGECKO_EXIT_ARG;
+    uint8_t packet[] = {CMD62, (uint8_t)(arg >> 24), (uint8_t)(arg >> 16), (uint8_t)(arg >> 8), (uint8_t)arg, 0};
+    packet[5] = sdg_crc7(packet, 5);
+    tx_pio(packet, sizeof(packet));
+    assert(!mx4sio_exit_requested());
+    sim_advance_us(EXIT_DRAIN_US);
+    sim_tick();
+    assert(mx4sio_exit_requested());
+    printf("  CMD62 response before exit and bounded drain without host clocks\n");
 }
 
 static void test_reinit_after_stop(void) {

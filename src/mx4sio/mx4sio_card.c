@@ -94,6 +94,11 @@ static uint32_t wr_started;     /* timer at the start token */
 
 /* Response buffer: R1 [+R2/R3/R7] or R1, 0xFF, token, up to 64 bytes, CRC16 */
 static uint8_t resp[72];
+/* A pulled R1 is still in the writer's one-byte look-ahead register.
+ * Wait for a further selected byte, bounded if the host stops clocking. */
+#define EXIT_DRAIN_US 20000u
+static enum { EXIT_NONE, EXIT_QUEUED, EXIT_CLOCKING } exit_state;
+static uint32_t exit_started;
 
 /* -------------------------------------------------------------- transport */
 
@@ -451,7 +456,8 @@ static void __time_critical_func(execute)(void) {
                 goto respond;
             }
             r1 = r1_base();
-            sdg_exit_request = true; /* Core 0 switches; R1 goes out meanwhile */
+            exit_started = timer_hw->timerawl;
+            exit_state = EXIT_QUEUED;
             goto respond;
         default:
             break;
@@ -553,6 +559,18 @@ static inline void __time_critical_func(rx_byte)(uint8_t b) {
 
 /* One iteration of the Core 1 loop: MOSI bytes first, then streaming */
 static inline void __time_critical_func(core1_step)(void) {
+    if (exit_state != EXIT_NONE) {
+        bool received = !pio_sm_is_rx_fifo_empty(SDG_PIO, reader_sm);
+        if (received)
+            (void)pio_sm_get(SDG_PIO, reader_sm);
+        if ((exit_state == EXIT_CLOCKING && received) ||
+            timer_hw->timerawl - exit_started >= EXIT_DRAIN_US) {
+            sdg_exit_request = true;
+        } else if (!tx_pending() && !received) {
+            exit_state = EXIT_CLOCKING;
+        }
+        return;
+    }
     if (wr_state == WR_DATA) {
         write_data_service(); /* the RX FIFO belongs to rx_dma meanwhile */
         return;
@@ -639,6 +657,7 @@ static void init_hw(void) {
 }
 
 static void core1_init(void) {
+    exit_state = EXIT_NONE;
     idle = true;
     app_cmd = false;
     crc_enabled = false;

@@ -19,6 +19,8 @@ Select **USB Mode → Mass** in the device menu or enter `set mode mass` in the 
 
 CDC remains available in Mass mode, with `help` and `version` commands. Commands that access files or change device state are rejected while storage owns the card. USB re-enumerates on entry and exit, so reopen the serial terminal when changing sessions. On exit the firmware remounts the card and restarts the previous console mode and USB profile.
 
+The firmware ignores 1200-baud reset requests and rejects picotool resets while Mass or MX4SIO owns the microSD card. Eject the Mass drive or leave MX4SIO before using either reset method.
+
 ## General: USB-CDC Command Interface
 
 Select **USB Mode → Normal** to use the USB-CDC serial interface, which accepts simple text commands. This can be used to change cards, channels, modes, PS2 variants, or to reboot the device without using the on-device controls.

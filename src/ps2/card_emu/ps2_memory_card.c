@@ -80,7 +80,7 @@ void calcECC(uint8_t *ecc, const uint8_t *data) {
 }
 
 static void __time_critical_func(mc_main_loop)(void) {
-    while (1) {
+    while (!ps2_mc_exit_request) {
         uint8_t cmd = 0;
 
         while (!ps2_card_backend->transactionAborted()) {
@@ -88,17 +88,12 @@ static void __time_critical_func(mc_main_loop)(void) {
                 return;
             }
         }
+        if (ps2_mc_exit_request)
+            return;
 
         if (mmceman_timeout_detected) {
             log(LOG_WARN, "Timeout detected during MMCEMAN OP, PS2 likely reset\n");
-            mmceman_callback = NULL;
-            mmceman_transfer_stage = 0;
-
-            //Only set if we're in a read
-            if (ps2_mmceman_fs_get_operation() == 0x3) {
-                mmceman_fs_abort_read = true;
-            }
-            mmceman_timeout_detected = false;
+            ps2_mmceman_abort_transfer();
         }
 
         ps2_card_backend->signalTransactionReady();
@@ -135,7 +130,7 @@ static void __time_critical_func(mc_main_loop)(void) {
             ps2_card_backend->respond(0xFF);
 
             /* sub cmd */
-            if (ps2_card_backend->receive(&cmd) == PS2_RECEIVE_RESET)
+            if (ps2_card_backend->receive(&cmd) != PS2_RECEIVE_OK)
                 continue;
 
             log(LOG_TRACE, "%s: 0x81 %.02x\n", __func__, cmd);
@@ -180,7 +175,8 @@ static void __time_critical_func(mc_main_loop)(void) {
             ps2_card_backend->respond(0xAA);
 
             /* sub cmd */
-            receiveOrNextCmd(&cmd);
+            if (ps2_card_backend->receive(&cmd) != PS2_RECEIVE_OK)
+                continue;
 
             switch (cmd)
             {
@@ -233,14 +229,14 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
 
         ps2_history_tracker_card_changed();
         memcard_running = 1;
-        mmceman_transfer_stage = 0;
-        mmceman_callback = NULL;
+        ps2_mmceman_abort_transfer();
 
         log(LOG_TRACE, "Resetting PIO for PS2 memory card emulation\n");
         ps2_card_backend->reset();
         ps2_card_backend->startup();
         mc_enter_response = 1;
         mc_main_loop();
+        ps2_mmceman_abort_transfer();
         ps2_card_backend->abort();
         ps2_card_backend->shutdown();
 
@@ -249,7 +245,11 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
         if (settings_get_mode(true) != MODE_PS2
             || settings_get_ps2_variant() != memcard_variant
             || settings_get_mca_enabled() != backend_mode
-            || usb_mode == USB_MODE_MASS || usb_mode == USB_MODE_DEVLINK) {
+            || usb_mode == USB_MODE_MASS || usb_mode == USB_MODE_DEVLINK
+#if WITH_MX4SIO
+            || (usb_mode == USB_MODE_UART && settings_get_mx4sio())
+#endif
+            ) {
             log(LOG_TRACE, "Mode, variant or USB profile changed, exiting memcard core\n");
             return;
         } else {
@@ -288,11 +288,18 @@ void ps2_memory_card_exit(void) {
                 tight_loop_contents();
             }
         }
+        /* A pending filesystem request can have Core 1 in fs_wait_ready.
+         * During shutdown this loop replaces the normal Core 0 task. */
+        if (!ps2_mmceman_fs_idle())
+            ps2_mmceman_fs_run();
         ps2_cardman_task();
 
         if (ps2_cardman_is_idle())
             ps2_mc_data_interface_task();
     };
+    /* Drain the last accepted write even if the worker has already exited. */
+    if (!ps2_mmceman_fs_idle())
+        ps2_mmceman_fs_run();
     ps2_mc_exit_request = mc_exit_response = 0;
     memcard_running = 0;
 

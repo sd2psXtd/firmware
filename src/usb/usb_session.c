@@ -1,5 +1,7 @@
 #include "usb_session.h"
 
+#include <stdatomic.h>
+
 #include "bsp/board.h"
 #include "mca_device.h"
 #include "mca_protocol.h"
@@ -14,6 +16,7 @@
 #endif
 
 static int session_usb_mode;
+static atomic_bool reset_blocked;
 
 static void usb_session_stop(void) {
 #if WITH_DEVLINK
@@ -56,6 +59,15 @@ int usb_session_get_mode(void) {
     return session_usb_mode;
 }
 
+void usb_session_set_reset_blocked(bool blocked) {
+    atomic_store_explicit(&reset_blocked, blocked, memory_order_relaxed);
+}
+
+bool usb_session_reset_allowed(void) {
+    return session_usb_mode != USB_MODE_MASS &&
+           !atomic_load_explicit(&reset_blocked, memory_order_relaxed);
+}
+
 void usb_session_start(void) {
     if (tud_inited())
         return;
@@ -64,7 +76,7 @@ void usb_session_start(void) {
      * DevLink stay main-loop polled because their callbacks access the SD
      * card or the DevLink bridge. */
     if (!mca_device_profile_is_mca())
-        usb_serial_start(session_usb_mode == USB_MODE_UART);
+        usb_serial_start(session_usb_mode == USB_MODE_UART, session_usb_mode != USB_MODE_MASS);
 }
 
 bool usb_session_continue(bool mode_running) {
@@ -97,6 +109,6 @@ usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count) {
 /* Serial profile: a 1200 baud "touch" reboots into BOOTSEL (Arduino style).
    Only the command port: the DevLink data port (CDC instance 1) carries any rate. */
 void tud_cdc_line_coding_cb(uint8_t interface_number, cdc_line_coding_t const *coding) {
-    if (interface_number == 0 && coding->bit_rate == 1200)
+    if (interface_number == 0 && coding->bit_rate == 1200 && usb_session_reset_allowed())
         rom_reset_usb_boot_extra(-1, 0, false);
 }

@@ -4,6 +4,7 @@
  * firmware provides it alongside the MCA class driver.
  */
 #include "usb_drivers.h"
+#include "usb_session.h"
 
 #include "hardware/watchdog.h"
 #include "pico/bootrom.h"
@@ -41,6 +42,9 @@ static bool reset_itf_control(uint8_t rhport, uint8_t stage,
         return false;
     if (stage != CONTROL_STAGE_SETUP)
         return true;
+
+    if (!usb_session_reset_allowed())
+        return false;
 
     if (request->bRequest == RESET_REQUEST_BOOTSEL) {
         int gpio = (request->wValue & 0x100) ? request->wValue >> 9u : -1;

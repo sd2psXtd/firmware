@@ -15,7 +15,7 @@ ${CC:-cc} $flags -Itests/mca/stubs -Isrc/usb src/usb/mca_bridge.c tests/mca/test
 ${CC:-cc} $flags -Itests/mca/stubs -Isrc/usb src/usb/mca_bridge.c tests/mca/test_bridge_threads.c -o "$out/bridge_threads"
 ${CC:-cc} $flags -Itests/mca/stubs -Isrc -Isrc/usb -Isrc/ps2 src/usb/mca_bridge.c src/ps2/ps2_mca_page.c tests/mca/test_page.c -o "$out/page"
 ${CC:-cc} $flags -DWITH_DEVLINK=1 -Itests/mca/device_stubs -Itests/mca/stubs -Isrc -Isrc/usb \
-    src/usb/mca_device.c src/usb/usb_session.c src/usb/usb_reset_itf.c \
+    src/usb/mca_device.c src/usb/usb_session.c src/usb/usb_reset_itf.c src/usb/usb_dcd_clear_stall.c \
     tests/mca/test_device.c "$section_gc" -o "$out/device"
 ${CC:-cc} $flags -Itests/mca/stubs -Isrc -Isrc/usb -Isrc/ps2 src/usb/mca_protocol.c \
     src/usb/mca_bridge.c tests/mca/test_protocol.c -o "$out/protocol"

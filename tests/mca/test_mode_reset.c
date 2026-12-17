@@ -18,12 +18,20 @@ static unsigned default_card_switches;
 static unsigned settings_writes;
 static bool sd_mounted = true, sd_inserted = true;
 static unsigned sd_mount_attempts, sd_fatal_count, ini_reads, ini_writes;
-static char written_ini[4096];
-static size_t written_ini_length;
+typedef struct {
+    char ini[4096];
+    size_t ini_length;
+    uint8_t journal[32];
+    size_t journal_length;
+} test_card_t;
+static test_card_t cards[2], *card = &cards[0];
+#define written_ini (card->ini)
+#define written_ini_length (card->ini_length)
+enum { INI_READ_FD, INI_WRITE_FD, JOURNAL_READ_FD, JOURNAL_WRITE_FD };
 static const char *ini_mode, *ini_usb, *ini_mca;
 /* Parse what the firmware last wrote instead of the fixed keys above. */
 static bool ini_follows_writes;
-static bool fail_open, fail_close;
+static bool fail_open, fail_close, fail_journal_write, fail_journal_close, fail_journal_read;
 static int fail_write_after = -1;
 
 /* An edit made to settings.ini on a computer: replace the last occurrence. */
@@ -61,21 +69,54 @@ void sd_init(bool required) {
     if (!sd_mounted && required)
         fatal(0, "missing SD");
 }
-int sd_exists(const char *path) { (void)path; assert(sd_mounted); return 1; }
+static bool is_journal(const char *path) {
+    return strcmp(path, "/.sd2psx/settings.txn") == 0;
+}
+
+int sd_exists(const char *path) {
+    assert(sd_mounted);
+    return !is_journal(path) || card->journal_length != 0;
+}
 int sd_mkdir(const char *path) { (void)path; return 0; }
 int sd_open(const char *path, int flags) {
-    (void)path;
+    if (is_journal(path)) {
+        if (flags & O_TRUNC) {
+            card->journal_length = 0;
+            return JOURNAL_WRITE_FD;
+        }
+        return card->journal_length ? JOURNAL_READ_FD : -1;
+    }
     if ((flags & O_TRUNC) && fail_open)
         return -1;
     if (flags & O_TRUNC) {
         written_ini_length = 0;
         written_ini[0] = '\0';
+        return INI_WRITE_FD;
     }
-    return 1;
+    return INI_READ_FD;
 }
-int sd_close(int fd) { (void)fd; return fail_close ? -1 : 0; }
+int sd_close(int fd) {
+    return (fd == INI_WRITE_FD && fail_close) || (fd == JOURNAL_WRITE_FD && fail_journal_close) ? -1 : 0;
+}
+int sd_remove(const char *path) {
+    assert(is_journal(path));
+    card->journal_length = 0;
+    return 0;
+}
+int sd_filesize(int fd) {
+    assert(fd == JOURNAL_READ_FD);
+    return (int)card->journal_length;
+}
+int sd_read(int fd, void *value, size_t length) {
+    assert(fd == JOURNAL_READ_FD);
+    assert(length == card->journal_length);
+    if (fail_journal_read)
+        --length;
+    memcpy(value, card->journal, length);
+    return (int)length;
+}
 int sd_write(int fd, void *value, size_t length) {
-    (void)fd;
+    assert(fd == INI_WRITE_FD);
     assert(sd_mounted);
     if (fail_write_after == 0) {
         size_t partial = length / 2;
@@ -94,11 +135,18 @@ int sd_write(int fd, void *value, size_t length) {
     return (int)length;
 }
 int sd_write_once(int fd, const void *value, uint32_t length, uint32_t *written) {
+    if (fd == JOURNAL_WRITE_FD) {
+        assert(length <= sizeof(card->journal));
+        *written = fail_journal_write ? length / 2 : length;
+        memcpy(card->journal, value, *written);
+        card->journal_length = *written;
+        return *written == length ? 0 : -1;
+    }
     *written = sd_write(fd, (void *)value, length);
     return *written == length ? 0 : -1;
 }
 int ini_parse_sd_file(int fd, ini_handler handler, void *user) {
-    (void)fd;
+    assert(fd == INI_READ_FD);
     assert(sd_mounted);
     ++ini_reads;
     if (ini_follows_writes) {
@@ -339,13 +387,15 @@ static void check_failed_sync_retries(void) {
         settings_prepare_session();
         assert(settings_get_mode(false) == MODE_PS2);
         assert(settings_get_ps2_cardsize() == 16);
-        /* A fresh boot must retry without importing a truncated file. */
+        assert(card->journal_length != 0);
+        /* A fresh boot must publish the journal before importing the INI. */
         settings_init();
         unsigned reads = ini_reads;
         fail_open = fail_close = false;
         fail_write_after = -1;
         settings_prepare_session();
-        assert(ini_reads == reads);
+        assert(ini_reads == reads + 1);
+        assert(card->journal_length == 0);
         assert(strstr(written_ini, "Mode=PS2\n"));
         assert(strstr(written_ini, "CardSize=16\n"));
         settings_init();
@@ -354,6 +404,75 @@ static void check_failed_sync_retries(void) {
         assert(settings_get_ps2_cardsize() == 16);
         ini_follows_writes = false;
     }
+}
+
+static void check_interrupted_journal(void) {
+    for (int failure = 0; failure < 3; ++failure) {
+        load_persistent_usb_mode(MODE_PS1, USB_MODE_DEVLINK);
+        ini_follows_writes = true;
+        unsigned writes = ini_writes;
+        fail_journal_write = failure == 0;
+        fail_journal_close = failure == 1;
+        settings_set_ps2_cardsize(16);
+        if (failure < 2) {
+            assert(ini_writes == writes);
+            assert(strstr(written_ini, "CardSize=8\n"));
+        } else {
+            /* A full-length torn journal without a valid checksum is ignored. */
+            fail_journal_close = true;
+            settings_set_ps2_cardsize(32);
+            card->journal[0] ^= 0xff;
+            assert(strstr(written_ini, "CardSize=16\n"));
+        }
+        fail_journal_write = fail_journal_close = false;
+        settings_init();
+        settings_prepare_session();
+        assert(card->journal_length == 0);
+        assert(strstr(written_ini, failure == 2 ? "CardSize=32\n" : "CardSize=16\n"));
+        ini_follows_writes = false;
+    }
+}
+
+static void check_recovery_stays_on_its_card(void) {
+    load_persistent_usb_mode(MODE_PS1, USB_MODE_DEVLINK);
+    ini_follows_writes = true;
+    fail_write_after = 2;
+    settings_set_ps2_cardsize(16);
+    fail_write_after = -1;
+    assert(card->journal_length != 0);
+    assert(!strstr(written_ini, "CardSize="));
+
+    /* A read failure during recovery keeps the journal and leaves the INI alone. */
+    fail_journal_read = true;
+    unsigned reads = ini_reads, writes = ini_writes;
+    settings_init();
+    settings_prepare_session();
+    assert(ini_reads == reads && ini_writes == writes);
+    assert(card->journal_length != 0);
+    fail_journal_read = false;
+
+    card = &cards[1];
+    const char other_ini[] = "[General]\nMode=PS2\nUSBMode=PS3\n[PS2]\nCardSize=32\nMaxChannels=32\n";
+    strcpy(written_ini, other_ini);
+    written_ini_length = strlen(written_ini);
+    settings_init();
+    settings_prepare_session();
+    assert(ini_reads == reads + 1);
+    assert(settings_get_usb_mode(true) == USB_MODE_MCA);
+    assert(settings_get_mode(false) == MODE_PS2 && settings_get_ps2_maxchannels() == 32);
+    assert(settings_get_ps2_cardsize() == 32);
+    assert(strcmp(written_ini, other_ini) == 0);
+    assert(card->journal_length == 0);
+
+    card = &cards[0];
+    settings_init();
+    settings_prepare_session();
+    assert(settings_get_usb_mode(true) == USB_MODE_DEVLINK);
+    assert(settings_get_mode(false) == MODE_PS1 && settings_get_ps2_cardsize() == 16);
+    assert(settings_get_ps2_maxchannels() == 8);
+    assert(strstr(written_ini, "CardSize=16\n"));
+    assert(card->journal_length == 0);
+    ini_follows_writes = false;
 }
 
 /* Without changes made in between, a mounted card's settings.ini wins. */
@@ -447,6 +566,8 @@ int main(void) {
     check_late_mount(USB_MODE_MASS);
     check_ini_wins_when_synced();
     check_failed_sync_retries();
+    check_interrupted_journal();
+    check_recovery_stays_on_its_card();
 #else
     check_disabled_devlink();
 #endif

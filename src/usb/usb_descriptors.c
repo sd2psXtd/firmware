@@ -1,6 +1,7 @@
 #include "mca_device.h"
 #include "usb_session.h"
 #include "settings.h"
+#include "usb_drivers.h"
 
 #include <string.h>
 
@@ -14,14 +15,10 @@
 #define PICO_CDC_PID 0x000a
 
 #define CDC_EP_NOTIF 0x81
-#define CDC_EP_OUT   0x02
-#define CDC_EP_IN    0x82
 
 #if WITH_DEVLINK
 /* DevLink Mode: the data port, next to the command port */
 #define DEVLINK_EP_NOTIF 0x84
-#define DEVLINK_EP_OUT   0x05
-#define DEVLINK_EP_IN    0x85
 #endif
 
 /*

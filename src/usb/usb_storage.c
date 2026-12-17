@@ -39,6 +39,7 @@ bool usb_storage_task(void) {
 
 void usb_storage_deinit(void) {
     /* USB is stopped by the common session loop before remounting. */
+    sectors = 0;
     sleep_ms(20);
     if (!sd_sync_device() || !sd_remount())
         fatal(ERR_SDCARD, "USB storage: SD remount failed");
@@ -56,15 +57,14 @@ void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor[8], uint8_t product[16], uin
 }
 
 bool tud_msc_test_unit_ready_cb(uint8_t lun) {
-    if (usb_session_get_mode() == USB_MODE_MASS && !eject_pending)
+    if (usb_session_get_mode() == USB_MODE_MASS && sectors && !eject_pending)
         return true;
     tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3a, 0);
     return false;
 }
 
 void tud_msc_capacity_cb(uint8_t lun, uint32_t *count, uint16_t *size) {
-    (void)lun;
-    *count = sectors;
+    *count = tud_msc_test_unit_ready_cb(lun) ? sectors : 0;
     *size = 512;
 }
 
@@ -117,6 +117,11 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *
 bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power, bool start, bool load_eject) {
     if (power || start || !load_eject)
         return true;
+    /* A transport reset can lose the successful status and cause a retry. */
+    if (eject_pending && sectors)
+        return true;
+    if (!tud_msc_test_unit_ready_cb(lun))
+        return false;
     if (!sd_sync_device()) {
         tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0c, 0);
         return false;
@@ -128,6 +133,8 @@ bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power, bool start, bool load_eje
 int32_t tud_msc_scsi_cb(uint8_t lun, const uint8_t cmd[16], void *buf, uint16_t size) {
     (void)buf; (void)size;
     if (cmd[0] == 0x35) { /* SYNCHRONIZE CACHE (10) */
+        if (!tud_msc_test_unit_ready_cb(lun))
+            return -1;
         if (sd_sync_device()) return 0;
         tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0c, 0);
     } else {

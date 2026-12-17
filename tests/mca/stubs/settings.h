@@ -19,3 +19,6 @@ bool settings_get_ps1_controllercombo(void);
 #define USB_MODE_DEVLINK 3
 int settings_get_usb_mode(bool current);
 void settings_set_usb_mode(int mode);
+#if WITH_MX4SIO
+bool settings_get_mx4sio(void);
+#endif

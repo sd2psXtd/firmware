@@ -121,8 +121,10 @@ static void mx4sio_init(void) {
 #if WITH_GUI
     gui_init();
 #endif
+    usb_session_set_reset_blocked(true);
     mx4sio_owns_sd = sd_unmount();
     if (!mx4sio_owns_sd) {
+        usb_session_set_reset_blocked(false);
         puts("MX4SIO: SD handover failed");
         return;
     }
@@ -170,6 +172,7 @@ static void mx4sio_deinit(void) {
     settings_save_mx4sio();
     if (mx4sio_owns_sd && (!sd_sync_device() || !sd_remount()))
         fatal(ERR_SDCARD, "MX4SIO: SD remount failed");
+    usb_session_set_reset_blocked(false);
     if (was_running)
         sleep_ms(MX4SIO_DISCONNECT_MS);
 #if WITH_GUI

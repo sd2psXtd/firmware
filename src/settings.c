@@ -86,8 +86,6 @@ typedef struct {
 
 #define SETTINGS_SYNC_OFFSET 32U
 #define SETTINGS_SYNC_MAGIC  0x5AU
-/* Stored in the unused high bit of pinned_sys_flags for compatibility. */
-#define SETTINGS_SYNC_DIRTY  0x80U
 _Static_assert(SETTINGS_SYNC_OFFSET >= sizeof(settings_t), "sync record overlaps the settings");
 /* The record last written to flash; writes are skipped while it is unchanged. */
 static settings_sync_record_t stored_sync;
@@ -113,6 +111,15 @@ static int temp_usb_mode;
 /* Modes picked without a card, even unchanged: they override settings.ini. */
 static uint8_t mode_selected_without_sd;
 static const char settings_path[] = "/.sd2psx/settings.ini";
+static const char settings_journal_path[] = "/.sd2psx/settings.txn";
+
+/* A complete pending write lives on the same volume as its INI. */
+typedef struct {
+    uint32_t checksum;
+    serialized_settings_t values;
+    uint8_t reserved[3];
+} settings_journal_t;
+_Static_assert(sizeof(settings_journal_t) == 16, "unexpected settings journal layout");
 
 static void settings_update_part(void *settings_ptr, uint32_t sz);
 static void settings_store_sync(void);
@@ -301,32 +308,15 @@ static void settings_deserialize(void) {
     }
 }
 
-/* The generic retrying writer can repeat a prefix after a short write.
- * A partial INI must instead be rewritten from the beginning next session. */
+/* A short write is retried from the beginning of the file. */
 static bool settings_write_line(int fd, const char *line, int length) {
     uint32_t written;
     return length > 0 && length < 256 &&
            sd_write_once(fd, line, (uint32_t)length, &written) == 0 && written == (uint32_t)length;
 }
 
-static void settings_serialize(bool force) {
-    if (!sd_is_initialized())
-        return;
-
-    int fd;
-    serialized_settings_t current = settings_capture();
-    if (!force && !mode_selected_without_sd &&
-        settings_ini_equal(&serialized_settings, &current))
-        return;
-
-    if (!sd_exists("/.sd2psx/")) {
-        sd_mkdir("/.sd2psx/");
-    }
-
-    /* Mark before truncation, so a reboot never imports a partial file. */
-    mode_selected_without_sd |= SETTINGS_SYNC_DIRTY;
-    settings_store_sync();
-    fd = sd_open(settings_path, O_RDWR | O_CREAT | O_TRUNC);
+static bool settings_write_ini(const serialized_settings_t *values) {
+    int fd = sd_open(settings_path, O_RDWR | O_CREAT | O_TRUNC);
     if (fd >= 0) {
         QPRINTF("Serializing Settings\n");
         bool ok = true;
@@ -334,35 +324,35 @@ static void settings_serialize(bool force) {
         int written = snprintf(line_buffer, 256, "[General]\n");
         ok = ok && settings_write_line(fd, line_buffer, written);
         /* From the flags: a build without DevLink still preserves its selection. */
-        uint8_t flags = settings.sys_flags;
+        uint8_t flags = values->sys_flags;
         written = snprintf(line_buffer, 256, "Mode=%s\nUSBMode=%s\n",
                            flags & SETTINGS_SYS_FLAGS_PS2_MODE ? "PS2" : "PS1",
                            flags & SETTINGS_SYS_FLAGS_MCA_ENABLED ? "PS3" :
                            flags & SETTINGS_SYS_FLAGS_DEVLINK ? "DevLink" : "Normal");
         ok = ok && settings_write_line(fd, line_buffer, written);
-        written = snprintf(line_buffer, 256, "FlippedScreen=%s\n", ((settings.sys_flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) > 0) ? "ON" : "OFF");
+        written = snprintf(line_buffer, 256, "FlippedScreen=%s\n", (flags & SETTINGS_SYS_FLAGS_FLIPPED_DISPLAY) ? "ON" : "OFF");
         ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "[PS1]\n");
         ok = ok && settings_write_line(fd, line_buffer, written);
-        written = snprintf(line_buffer, 256, "Autoboot=%s\n", ((settings.ps1_flags & SETTINGS_PS1_FLAGS_AUTOBOOT) > 0) ? "ON" : "OFF");
+        written = snprintf(line_buffer, 256, "Autoboot=%s\n", (values->ps1_flags & SETTINGS_PS1_FLAGS_AUTOBOOT) ? "ON" : "OFF");
         ok = ok && settings_write_line(fd, line_buffer, written);
-        written = snprintf(line_buffer, 256, "GameID=%s\n", ((settings.ps1_flags & SETTINGS_PS1_FLAGS_GAME_ID) > 0) ? "ON" : "OFF");
+        written = snprintf(line_buffer, 256, "GameID=%s\n", (values->ps1_flags & SETTINGS_PS1_FLAGS_GAME_ID) ? "ON" : "OFF");
         ok = ok && settings_write_line(fd, line_buffer, written);
-        written = snprintf(line_buffer, 256, "EnableControllerCombo=%s\n", ((settings.ps1_flags & SETTINGS_PS1_FLAGS_CTRL_COMBO) > 0) ? "ON" : "OFF");
+        written = snprintf(line_buffer, 256, "EnableControllerCombo=%s\n", (values->ps1_flags & SETTINGS_PS1_FLAGS_CTRL_COMBO) ? "ON" : "OFF");
         ok = ok && settings_write_line(fd, line_buffer, written);
-        written = snprintf(line_buffer, 256, "MaxCardIdx=%u\n", settings.ps1_maxcardidx);
+        written = snprintf(line_buffer, 256, "MaxCardIdx=%u\n", values->ps1_maxcardidx);
         ok = ok && settings_write_line(fd, line_buffer, written);
-        written = snprintf(line_buffer, 256, "MaxChannels=%u\n", settings.ps1_maxchannels);
+        written = snprintf(line_buffer, 256, "MaxChannels=%u\n", values->ps1_maxchannels);
         ok = ok && settings_write_line(fd, line_buffer, written);
         written = snprintf(line_buffer, 256, "[PS2]\n");
         ok = ok && settings_write_line(fd, line_buffer, written);
-        written = snprintf(line_buffer, 256, "Autoboot=%s\n", ((settings.ps2_flags & SETTINGS_PS2_FLAGS_AUTOBOOT) > 0) ? "ON" : "OFF");
+        written = snprintf(line_buffer, 256, "Autoboot=%s\n", (values->ps2_flags & SETTINGS_PS2_FLAGS_AUTOBOOT) ? "ON" : "OFF");
         ok = ok && settings_write_line(fd, line_buffer, written);
-        written = snprintf(line_buffer, 256, "GameID=%s\n", ((settings.ps2_flags & SETTINGS_PS2_FLAGS_GAME_ID) > 0) ? "ON" : "OFF");
+        written = snprintf(line_buffer, 256, "GameID=%s\n", (values->ps2_flags & SETTINGS_PS2_FLAGS_GAME_ID) ? "ON" : "OFF");
         ok = ok && settings_write_line(fd, line_buffer, written);
-        written = snprintf(line_buffer, 256, "CardSize=%u\n", settings.ps2_cardsize);
+        written = snprintf(line_buffer, 256, "CardSize=%u\n", values->ps2_cardsize);
         ok = ok && settings_write_line(fd, line_buffer, written);
-        switch (settings.ps2_variant) {
+        switch (values->ps2_variant) {
             case PS2_VARIANT_PROTO:
                 written = snprintf(line_buffer, 256, "Variant=PROTO\n" );
                 break;
@@ -379,18 +369,75 @@ static void settings_serialize(bool force) {
 
         }
         ok = ok && settings_write_line(fd, line_buffer, written);
-        written = snprintf(line_buffer, 256, "MaxCardIdx=%u\n", settings.ps2_maxcardidx);
+        written = snprintf(line_buffer, 256, "MaxCardIdx=%u\n", values->ps2_maxcardidx);
         ok = ok && settings_write_line(fd, line_buffer, written);
-        written = snprintf(line_buffer, 256, "MaxChannels=%u\n", settings.ps2_maxchannels);
+        written = snprintf(line_buffer, 256, "MaxChannels=%u\n", values->ps2_maxchannels);
         ok = ok && settings_write_line(fd, line_buffer, written);
 
-        if (sd_close(fd) != 0)
-            ok = false;
-        if (ok) {
-            serialized_settings = current;
-            mode_selected_without_sd = 0;
-            settings_store_sync();
-        }
+        return sd_close(fd) == 0 && ok;
+    }
+    return false;
+}
+
+static uint32_t settings_journal_checksum(const serialized_settings_t *values) {
+    const uint8_t *bytes = (const uint8_t *)values;
+    uint32_t checksum = 2166136261u;
+    for (size_t i = 0; i < sizeof(*values); ++i)
+        checksum = (checksum ^ bytes[i]) * 16777619u;
+    return checksum;
+}
+
+static bool settings_publish_ini(const serialized_settings_t *values) {
+    return settings_write_ini(values) && sd_remove(settings_journal_path) == 0;
+}
+
+static bool settings_recover_ini(void) {
+    if (!sd_exists(settings_journal_path))
+        return true;
+    int fd = sd_open(settings_journal_path, O_RDONLY);
+    if (fd < 0)
+        return false;
+    settings_journal_t journal;
+    int size = sd_filesize(fd);
+    int read = size == (int)sizeof(journal) ? sd_read(fd, &journal, sizeof(journal)) : 0;
+    if (sd_close(fd) != 0 || size < 0 || (size == (int)sizeof(journal) && read != size))
+        return false;
+    if (size != (int)sizeof(journal) || journal.checksum != settings_journal_checksum(&journal.values))
+        return true; /* Staging was interrupted before the INI was updated. */
+    return settings_publish_ini(&journal.values);
+}
+
+static void settings_serialize(bool force) {
+    if (!sd_is_initialized())
+        return;
+
+    const serialized_settings_t current = settings_capture();
+    if (!force && !mode_selected_without_sd &&
+        settings_ini_equal(&serialized_settings, &current))
+        return;
+
+    if (!sd_exists("/.sd2psx/") && sd_mkdir("/.sd2psx/") != 0)
+        return;
+    if (!settings_recover_ini())
+        return;
+
+    const settings_journal_t journal = {
+        .checksum = settings_journal_checksum(&current),
+        .values = current,
+    };
+    int fd = sd_open(settings_journal_path, O_WRONLY | O_CREAT | O_TRUNC);
+    if (fd < 0)
+        return;
+    uint32_t written;
+    bool ok = sd_write_once(fd, &journal, sizeof(journal), &written) == 0 &&
+              written == sizeof(journal);
+    if (sd_close(fd) == 0 && ok) {
+        /* The card now owns this update, even if publishing the INI fails.
+         * Otherwise the next card inherits the change as an offline edit. */
+        serialized_settings = current;
+        mode_selected_without_sd = 0;
+        settings_store_sync();
+        settings_publish_ini(&current);
     }
 }
 
@@ -419,9 +466,9 @@ void settings_prepare_session(void) {
         sd_init(usb_mode != USB_MODE_DEVLINK);
     if (usb_mode == USB_MODE_MASS || !sd_is_initialized())
         return;
-    if (mode_selected_without_sd & SETTINGS_SYNC_DIRTY)
-        settings_serialize(true);
-    else if (sd_exists(settings_path))
+    if (!settings_recover_ini())
+        return;
+    if (sd_exists(settings_path))
         settings_deserialize();
     else
         settings_serialize(true);
@@ -462,7 +509,9 @@ void settings_init(void) {
     if (!reset && record.magic == SETTINGS_SYNC_MAGIC) {
         stored_sync = record;
         serialized_settings = record.synced;
-        mode_selected_without_sd = record.pinned_sys_flags;
+        /* RC1/RC2 also used bit 7 for a dirty flag with no volume identity. */
+        mode_selected_without_sd = record.pinned_sys_flags &
+                                   (SETTINGS_SYS_FLAGS_BOOT_MODE | SETTINGS_SYS_FLAGS_USB_MODE);
     } else {
         /* Assume settings.ini matches flash until a card says otherwise. */
         serialized_settings = settings_capture();

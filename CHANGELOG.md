@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.0-rc3 - 2026-12-17
+
+### Fixes
+
+- Release PS1 and PS2 PIO resources when switching to MX4SIO. Keep ACK and DAT safe during PS2 startup and discard stale replies after deselection.
+- Recover interrupted settings saves from a journal on the affected microSD card so a replacement card keeps its own settings.
+- Cancel failed and interrupted PS2 MMCE reads so they no longer block card switching. Drain pending filesystem operations on shutdown.
+- Wait for the MX4SIO exit acknowledgement before switching modes, with a timeout if the console stops clocking.
+- Block USB reset requests while Mass or MX4SIO owns the card. Delay Mass storage access until handover completes and restart CDC transfers after the host clears an endpoint halt.
+
 ## 2.0.0-rc2 - 2026-12-16
 
 ### Fixes

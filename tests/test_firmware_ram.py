@@ -25,6 +25,7 @@ assert cpu.mem_read(addr["__etext"], data.data_size) == data.data()
 cpu.mem_write(addr["__data_start__"], data.data())
 cpu.reg_write(UC_ARM_REG_SP, 0x20041ff0)
 maximum = 1
+last_memset = {}
 
 
 def hook(cpu, pc, size, _):
@@ -34,6 +35,7 @@ def hook(cpu, pc, size, _):
     elif pc == addr["__wrap_memcpy"] & ~1:
         cpu.mem_write(dst, bytes(cpu.mem_read(src, count)))
     elif pc == addr["__wrap_memset"] & ~1:
+        last_memset[count] = dst
         cpu.mem_write(dst, bytes([src & 255]) * count)
     else:
         return
@@ -85,3 +87,70 @@ for prefix in ("ps1_cardman_", "ps2_cardman_"):
     assert call(prefix + "needs_update")
     assert call(prefix + "get_channel") == (1 if "gui_init" in addr else 2)
 print("Card workspace and PS1/PS2 channel checks passed")
+
+# Execute the linked MMCE read handler against a mock transport and filesystem.
+# The same command must be usable immediately after a rejected or truncated read.
+def test_mmce_read():
+    operation = call("ps2_mmceman_fs_get_op_data")
+    cpu.mem_write(addr["ps2_card_backend"], addr["ps2_card_backend_pio_console"].to_bytes(4, "little"))
+    incoming, replies = [], []
+    cpu.mem_map(0xd0000000, 4096)  # SIO CPUID for debug logging
+    outcome = None
+
+    def transport(cpu, pc, size, _):
+        arg = cpu.reg_read(UC_ARM_REG_R0)
+        if pc == addr["ps2_pio_receive"] & ~1:
+            if incoming:
+                cpu.mem_write(arg, bytes([incoming.pop(0)]))
+                cpu.reg_write(UC_ARM_REG_R0, 2)  # PS2_RECEIVE_OK
+            else:
+                cpu.reg_write(UC_ARM_REG_R0, 0)  # deselected mid-command
+        elif pc == addr["ps2_pio_respond"] & ~1:
+            replies.append(arg)
+        elif pc == addr["ps2_pio_transactionAborted"] & ~1:
+            cpu.reg_write(UC_ARM_REG_R0, int(outcome == "deselect"))
+        elif pc == addr["ps2_mmceman_fs_signal_operation"] & ~1:
+            assert arg in (0x0e, 0x10, 3)  # validate fd, seek64, read
+            result = -1 if outcome == "bad fd" else 0
+            cpu.mem_write(operation, result.to_bytes(4, "little", signed=True))
+            if arg == 3:
+                assert outcome not in ("failed seek", "overflow", "zero", "bad fd")
+                ring = last_memset[16]  # 16 one-byte states reset on every read
+                if outcome == "timeout":
+                    cpu.mem_write(addr["mmceman_timeout_detected"], b"\1")
+                else:
+                    cpu.mem_write(ring, b"\2" if outcome in ("EOF", "sector EOF") else b"\1")
+        elif pc == addr.get("__wrap_printf", 0) & ~1 or pc == addr["sleep_us"] & ~1:
+            pass
+        else:
+            return
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    cpu.hook_add(UC_HOOK_CODE, transport)
+    sector_cases = ("failed seek", "overflow", "sector EOF")
+    for outcome in ("truncated", "bad fd", "zero", "EOF", "timeout", "deselect", *sector_cases, "success"):
+        last_memset.clear()
+        incoming[:] = [0, 0, 4, 0, 0, 0, int(outcome != "zero")]
+        if outcome == "truncated":
+            incoming.pop()
+        replies.clear()
+        if outcome in sector_cases:
+            # The mock seek leaves the file at offset zero, so sector 1 fails.
+            count = 0x200000 if outcome == "overflow" else 1
+            incoming[:] = [0, 4, 0, 0, int(outcome == "failed seek"), *count.to_bytes(3, "big")]
+            call("ps2_mmceman_cmd_fs_read_sector")
+        else:
+            call("ps2_mmceman_cmd_fs_read")
+        if outcome == "success":
+            assert replies[-1] == 0 and cpu.mem_read(addr["mmceman_op_in_progress"], 1) == b"\1"
+            # Drop the next packet while the handler has an installed callback.
+            call("ps2_mmceman_cmd_fs_read")
+        elif outcome in ("bad fd", "zero", "EOF", *sector_cases):
+            assert replies[-1] == 1, outcome
+        for key in ("mmceman_op_in_progress", "mmceman_tx_queued", "mmceman_timeout_detected",
+                    "mmceman_callback", "mmceman_transfer_stage"):
+            assert not any(cpu.mem_read(addr[key], 4 if key in ("mmceman_callback", "mmceman_transfer_stage") else 1)), (outcome, key)
+    print("MMCE file and sector reads, EOF, seek errors, overflow and cancellation passed")
+
+
+test_mmce_read()

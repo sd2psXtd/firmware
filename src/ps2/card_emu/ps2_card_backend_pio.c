@@ -9,6 +9,7 @@
 #include "hardware/pio.h"
 #include "hardware/gpio.h"
 #include "hardware/irq.h"
+#include "hardware/sync.h"
 #include "hardware/structs/iobank0.h"
 
 #include <assert.h>
@@ -138,13 +139,16 @@ static void __time_critical_func(ps2_pio_reset)(void) {
     pio_sm_exec(pio0, dat_writer.sm,
                 pio_encode_jmp(dat_writer.offset));
 
-    pio_enable_sm_mask_in_sync(pio0, sm_mask);
-
     if (mmceman_tx_queued) {
-        ps2_pio_respond(mmceman_tx_byte); //Preemptively place byte on tx for proper alignment with mmce fs read packets
+        /* Align the first byte of the next MMCEMAN FS packet. The deselect
+           handler owns this preload and has just cleared the FIFO. */
+        if (!mmceman_timeout_detected && !ps2_mc_exit_request)
+            pio_sm_put(pio0, dat_writer.sm, mmceman_tx_byte);
         mmceman_tx_queued = false;
         mmceman_tx_byte = 0;
     }
+
+    pio_enable_sm_mask_in_sync(pio0, sm_mask);
 
     ps2_reset = 1;
 }
@@ -184,42 +188,51 @@ static void __time_critical_func(ps2_pio_init)(void) {
 }
 
 
-static uint8_t __time_critical_func(ps2_pio_receive)(uint8_t *cmd) {
-    do {
-        while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm) && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm) && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm) &&
-            pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm) && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm) && 1) {
-            if (ps2_reset) {
-                return PS2_RECEIVE_RESET;
-            }
-        }
-        (*cmd) = (pio_sm_get(pio0, cmd_reader.sm) >> 24);
-        return PS2_RECEIVE_OK;
+static inline __attribute__((always_inline)) uint8_t read_command(uint8_t *cmd, bool first) {
+    while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)) {
+        if (ps2_mc_exit_request)
+            return PS2_RECEIVE_EXIT;
+        if (ps2_reset)
+            return PS2_RECEIVE_RESET;
     }
-    while (0);
+
+    /* SEL can clear the FIFO after the poll. Keep the final checks, read
+       and first-byte state change together with respect to the SEL ISR. */
+    uint32_t irq = save_and_disable_interrupts();
+    uint8_t status = PS2_RECEIVE_OK;
+    if (ps2_mc_exit_request) {
+        status = PS2_RECEIVE_EXIT;
+    } else if (ps2_reset) {
+        status = PS2_RECEIVE_RESET;
+    } else {
+        *cmd = pio_sm_get(pio0, cmd_reader.sm) >> 24;
+        if (first)
+            ps2_card_active = true;
+    }
+    restore_interrupts(irq);
+    return status;
+}
+
+static uint8_t __time_critical_func(ps2_pio_receive)(uint8_t *cmd) {
+    return read_command(cmd, false);
 }
 
 static uint8_t __time_critical_func(ps2_pio_receiveFirst)(uint8_t *cmd) {
-    do {
-        while (pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-                && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-                && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-                && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-                && pio_sm_is_rx_fifo_empty(pio0, cmd_reader.sm)
-                && 1) {
-            if (ps2_reset)
-                return PS2_RECEIVE_RESET;
-            if (ps2_mc_exit_request)
-                return PS2_RECEIVE_EXIT;
-        }
-        (*cmd) = (pio_sm_get(pio0, cmd_reader.sm) >> 24);
-        ps2_card_active = true;
-        return PS2_RECEIVE_OK;
-    }
-    while (0);
+    return read_command(cmd, true);
 }
 
 static void __time_critical_func(ps2_pio_respond)(uint8_t ch) {
-    pio_sm_put_blocking(pio0, dat_writer.sm, ch);
+    while (pio_sm_is_tx_fifo_full(pio0, dat_writer.sm)) {
+        if (ps2_reset || ps2_mc_exit_request)
+            return;
+    }
+
+    /* Discard a reply if deselect already reset the FIFO. MMCEMAN callbacks
+       may queue the next reply before reading that selection's first byte. */
+    uint32_t irq = save_and_disable_interrupts();
+    if (!ps2_reset && !ps2_mc_exit_request)
+        pio_sm_put(pio0, dat_writer.sm, ch);
+    restore_interrupts(irq);
 }
 
 static void __time_critical_func(ps2_pio_abort)(void) {
@@ -247,9 +260,7 @@ static bool __time_critical_func(ps2_pio_probe)(void) {
 
     /* ACK stays open drain and DAT Hi-Z until the host is known to be a PS2. */
     gpio_set_oeover(PIN_PSX_ACK, GPIO_OVERRIDE_HIGH);
-    ps2_pio_receive(&cmd);
-
-    if (cmd == PS2_SIO2_CMD_0x11) {
+    if (ps2_pio_receive(&cmd) == PS2_RECEIVE_OK && cmd == PS2_SIO2_CMD_0x11) {
         log(LOG_INFO, "PS2 host confirmed, enabling ACK and DAT push-pull drivers\n");
         gpio_set_outover(PIN_PSX_ACK, GPIO_OVERRIDE_NORMAL);
         gpio_set_oeover(PIN_PSX_ACK, GPIO_OVERRIDE_NORMAL);

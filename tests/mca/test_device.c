@@ -16,6 +16,7 @@ enum { EP_IN = 0x81, EP_OUT = 0x02, EP_INT = 0x83 };
 
 void tud_cdc_line_coding_cb(uint8_t interface_number, cdc_line_coding_t const *coding);
 void tud_event_hook_cb(uint8_t rhport, uint32_t eventid, bool in_isr);
+void __wrap_dcd_edpt_clear_stall(uint8_t rhport, uint8_t ep_addr);
 
 typedef struct {
     uint8_t endpoint;
@@ -34,7 +35,7 @@ static bool hw_armed[256];
 static int usb_mode;
 static bool usb_initialized;
 static unsigned disconnects, cdc_starts, cdc_stops, reply_drains, main_loop_polls, devlink_stops;
-static bool serial_background;
+static bool serial_background, serial_startup_wait;
 void devlink_cdc_stop(void) { ++devlink_stops; }
 int settings_get_usb_mode(bool current) { assert(current); return usb_mode; }
 bool tud_inited(void) { return usb_initialized; }
@@ -45,9 +46,10 @@ bool tusb_init(void) {
 }
 bool tud_disconnect(void) { assert(usb_initialized); ++disconnects; return true; }
 bool tud_deinit(uint8_t rhport) { assert(rhport == 0); usb_initialized = false; return true; }
-void usb_serial_start(bool background) {
+void usb_serial_start(bool background, bool startup_wait) {
     assert(usb_initialized);
     serial_background = background;
+    serial_startup_wait = startup_wait;
     ++cdc_starts;
 }
 void usb_serial_stop(void) {
@@ -69,6 +71,58 @@ void mca_protocol_drain_reply(uint32_t ms) { (void)ms; ++reply_drains; }
 
 static usb_device_dpram_t dpram;
 usb_device_dpram_t *const usb_dpram = &dpram;
+static usb_hw_t controller;
+usb_hw_t *const usb_hw = &controller;
+
+static void (*deferred)(void *);
+static void *deferred_context;
+static uint8_t cleared_endpoint;
+static unsigned cdc_reads[2], cdc_in_flushes[2];
+
+void __real_dcd_edpt_clear_stall(uint8_t rhport, uint8_t endpoint) {
+    assert(rhport == 0);
+    io_rw_32 *ctrl = endpoint & TUSB_DIR_IN_MASK ? &dpram.ep_buf_ctrl[endpoint & 0x7f].in :
+                                                 &dpram.ep_buf_ctrl[endpoint].out;
+    *ctrl &= ~USB_BUF_CTRL_STALL;
+    cleared_endpoint = endpoint;
+}
+
+void usbd_defer_func(void (*func)(void *), void *context, bool in_isr) {
+    assert(!in_isr && !deferred);
+    assert(endpoint_busy[cleared_endpoint]);
+    deferred = func;
+    deferred_context = context;
+}
+
+uint32_t tud_cdc_n_read(uint8_t instance, void *buffer, uint32_t size) {
+    assert(instance < 2 && buffer && size == 0 && !endpoint_busy[cleared_endpoint]);
+    assert(cleared_endpoint == (instance ? DEVLINK_EP_OUT : CDC_EP_OUT));
+    ++cdc_reads[instance];
+    return 0;
+}
+
+uint32_t tud_cdc_n_write_flush(uint8_t instance) {
+    assert(instance < 2 && !endpoint_busy[cleared_endpoint]);
+    assert(cleared_endpoint == (instance ? DEVLINK_EP_IN : CDC_EP_IN));
+    ++cdc_in_flushes[instance];
+    return 0;
+}
+
+static void clear_halt(uint8_t endpoint, uint32_t buffer_state, bool expect_deferred) {
+    io_rw_32 *ctrl = endpoint & TUSB_DIR_IN_MASK ? &dpram.ep_buf_ctrl[endpoint & 0x7f].in :
+                                                 &dpram.ep_buf_ctrl[endpoint].out;
+    *ctrl = buffer_state;
+    controller.abort_done = UINT32_MAX;
+    endpoint_busy[endpoint] = true;
+    __wrap_dcd_edpt_clear_stall(0, endpoint);
+    assert(*ctrl == 0 && controller.abort == 0);
+    assert(cleared_endpoint == endpoint && (deferred != NULL) == expect_deferred);
+    endpoint_busy[endpoint] = false;
+    if (deferred) {
+        deferred(deferred_context);
+        deferred = NULL;
+    }
+}
 
 /* Hardware-level pipe resets done from the SETUP interrupt, in call order. */
 static struct { uint8_t endpoint; bool stall; } dcd_calls[16];
@@ -296,6 +350,16 @@ static void test_reset_interface_ownership(void) {
     tud_cdc_line_coding_cb(0, &line_coding);
     assert(bootsel_calls == 2);
 
+    usb_session_set_reset_blocked(true);
+    assert(!reset_driver()->control_xfer_cb(0, CONTROL_STAGE_SETUP, &request));
+    request.bRequest = RESET_REQUEST_BOOTSEL;
+    assert(!reset_driver()->control_xfer_cb(0, CONTROL_STAGE_SETUP, &request));
+    tud_cdc_line_coding_cb(0, &line_coding);
+    assert(bootsel_calls == 2 && flash_reboot_calls == 1);
+    usb_session_set_reset_blocked(false);
+    tud_cdc_line_coding_cb(0, &line_coding);
+    assert(bootsel_calls == 3);
+
     driver()->reset(0);
     reset_driver()->reset(0);
     assert(bus_reset_calls == 1);
@@ -376,7 +440,7 @@ static void test_usb_session_init(void) {
 
     usb_mode = USB_MODE_UART;
     usb_session_init();
-    assert(usb_initialized && cdc_starts == 1 && serial_background);
+    assert(usb_initialized && cdc_starts == 1 && serial_background && serial_startup_wait);
     /* The mode loop's prepare/start keeps the running session. */
     usb_session_prepare();
     usb_session_start();
@@ -401,6 +465,11 @@ static void test_usb_session_switch(void) {
     assert(serial_background);
     usb_session_poll();
     assert(main_loop_polls == 0);
+    clear_halt(CDC_EP_OUT, USB_BUF_CTRL_AVAIL, true);
+    clear_halt(CDC_EP_IN, USB_BUF_CTRL_AVAIL, true);
+    clear_halt(CDC_EP_OUT, 0, false);
+    clear_halt(DEVLINK_EP_OUT, 0, false);
+    assert(cdc_reads[0] == 1 && cdc_in_flushes[0] == 1);
 
     /* Settings reloaded between modes can still replace the Serial profile. */
     usb_session_end_mode();
@@ -412,6 +481,7 @@ static void test_usb_session_switch(void) {
     assert(cdc_starts == 1 && !serial_background);
     usb_session_poll();
     assert(main_loop_polls == 1);
+    clear_halt(CDC_EP_OUT, USB_BUF_CTRL_AVAIL, false); /* Same address as MCA OUT. */
 
     usb_mode = USB_MODE_MASS;
     usb_session_end_mode();
@@ -420,6 +490,26 @@ static void test_usb_session_switch(void) {
     usb_session_start();
     /* Mass storage has CDC stdio too, but stays main-loop polled. */
     assert(usb_session_get_mode() == USB_MODE_MASS && cdc_starts == 2 && !serial_background);
+    assert(!serial_startup_wait);
+    clear_halt(0x03, USB_BUF_CTRL_AVAIL, false); /* MSC manages its own recovery. */
+    clear_halt(CDC_EP_OUT, USB_BUF_CTRL_STALL, true);
+    assert(cdc_reads[0] == 2);
+    unsigned mass_resets = bootsel_calls;
+    cdc_line_coding_t mass_line_coding = {.bit_rate = 1200};
+    tud_cdc_line_coding_cb(0, &mass_line_coding);
+    assert(bootsel_calls == mass_resets);
+    tusb_desc_interface_t reset_interface = {
+        9, 4, 2, 0, 0, TUSB_CLASS_VENDOR_SPECIFIC,
+        RESET_INTERFACE_SUBCLASS, RESET_INTERFACE_PROTOCOL, 5,
+    };
+    assert(reset_driver()->open(0, &reset_interface, sizeof(reset_interface)) == sizeof(reset_interface));
+    tusb_control_request_t mass_reset = {
+        .bmRequestType_bit = {.recipient = TUSB_REQ_RCPT_INTERFACE},
+        .bRequest = RESET_REQUEST_BOOTSEL, .wIndex = 2,
+    };
+    assert(!reset_driver()->control_xfer_cb(0, CONTROL_STAGE_SETUP, &mass_reset));
+    mass_reset.bRequest = RESET_REQUEST_FLASH;
+    assert(!reset_driver()->control_xfer_cb(0, CONTROL_STAGE_SETUP, &mass_reset));
     usb_session_poll();
     assert(main_loop_polls == 2);
 
@@ -434,7 +524,10 @@ static void test_usb_session_switch(void) {
     /* DevLink Mode keeps the command port (stdio) next to its data port. */
     assert(cdc_starts == 3 && !mca_device_profile_is_mca());
     /* The DevLink bridge runs in the main loop, so TinyUSB is polled there too. */
-    assert(!serial_background);
+    assert(!serial_background && serial_startup_wait);
+    clear_halt(DEVLINK_EP_OUT, USB_BUF_CTRL_AVAIL, true);
+    clear_halt(DEVLINK_EP_IN, USB_BUF_CTRL_AVAIL, true);
+    assert(cdc_reads[1] == 1 && cdc_in_flushes[1] == 1);
     usb_session_poll();
     assert(main_loop_polls == 3);
     unsigned previous_resets = bootsel_calls;

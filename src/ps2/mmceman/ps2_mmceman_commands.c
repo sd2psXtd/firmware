@@ -32,6 +32,36 @@
 //TODO: temp global values, find them a home
 volatile ps2_mmceman_fs_op_data_t *op_data = NULL;
 
+/* Core 1 owns the command state. Cancel the producer before releasing
+ * the switch guard, including a read that Core 0 has not started yet. */
+void __no_inline_not_in_flash_func(ps2_mmceman_abort_transfer)(void)
+{
+    mmceman_fs_abort_read = true;
+    mmceman_tx_queued = false;
+    mmceman_callback = NULL;
+    mmceman_transfer_stage = 0;
+    mmceman_timeout_detected = false;
+    mmceman_op_in_progress = false;
+}
+
+static bool __no_inline_not_in_flash_func(mmce_receive_byte)(uint8_t *byte)
+{
+    if (ps2_card_backend->receive(byte) == PS2_RECEIVE_OK)
+        return true;
+    ps2_mmceman_abort_transfer();
+    return false;
+}
+
+#define mmce_receive(dst) do { if (!mmce_receive_byte(dst)) return; } while (0)
+
+static bool __time_critical_func(mmce_read_cancelled)(void)
+{
+    if (!mmceman_timeout_detected && !ps2_mc_exit_request && !ps2_card_backend->transactionAborted())
+        return false;
+    ps2_mmceman_abort_transfer();
+    return true;
+}
+
 static bool __time_critical_func(ps2_mmceman_receive_path)(volatile uint8_t *buffer, size_t buffer_size)
 {
     uint8_t cmd = 0;
@@ -43,7 +73,7 @@ static bool __time_critical_func(ps2_mmceman_receive_path)(volatile uint8_t *buf
 
     while (idx < (buffer_size - 1)) {
         ps2_card_backend->respond(0x0);
-        if (ps2_card_backend->receive(&cmd) == PS2_RECEIVE_RESET) {
+        if (ps2_card_backend->receive(&cmd) != PS2_RECEIVE_OK) {
             DPRINTF("Reset at %s:%u", __func__, __LINE__);
             return false;
         }
@@ -57,7 +87,7 @@ static bool __time_critical_func(ps2_mmceman_receive_path)(volatile uint8_t *buf
 
     do {
         ps2_card_backend->respond(0x0);
-        if (ps2_card_backend->receive(&cmd) == PS2_RECEIVE_RESET) {
+        if (ps2_card_backend->receive(&cmd) != PS2_RECEIVE_OK) {
             DPRINTF("Reset at %s:%u", __func__, __LINE__);
             return false;
         }
@@ -287,8 +317,8 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_mmceman_fs_wait_ready();            //Wait for file handling to be ready
             op_data = ps2_mmceman_fs_get_op_data();    //Get pointer to mmce fs op_data
 
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);            //Reserved byte
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&packed_flags);   //File flags
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd);            //Reserved byte
+            ps2_card_backend->respond(0x0); mmce_receive(&packed_flags);   //File flags
 
             /* mmceman packs the SCE flags: bits 0-1 access - 1 (O_RDONLY,
              * O_WRONLY, O_RDWR), bit 3 FIO_O_APPEND (0x100), bits 5-7
@@ -334,10 +364,10 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_mmceman_set_cb(NULL);   //Clear callback
             mmceman_transfer_stage = 0; //Clear stage
 
-            receiveOrNextCmd(&cmd);     //Padding
+            mmce_receive(&cmd);     //Padding
             ps2_mmceman_fs_wait_ready();//Wait ready up to 1s
 
-            ps2_card_backend->respond(op_data->fd);  receiveOrNextCmd(&cmd);
+            ps2_card_backend->respond(op_data->fd);  mmce_receive(&cmd);
 
             ps2_card_backend->respond(term);
 
@@ -357,8 +387,8 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
     ps2_mmceman_fs_wait_ready();
     op_data = ps2_mmceman_fs_get_op_data();
 
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);                  //Reservered
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);                  //File descriptor
+    ps2_card_backend->respond(0x0); mmce_receive(&cmd);                  //Reservered
+    ps2_card_backend->respond(0x0); mmce_receive(&cmd);                  //File descriptor
     op_data->fd = (int)cmd;
 
     log(LOG_INFO, "%s: fd: %i\n", __func__, op_data->fd);
@@ -413,13 +443,13 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
 
             len8 = (uint8_t*)&op_data->length;
 
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);                   //Reserved byte
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);                   //Transfer mode (not implemented)
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);                   //File descriptor
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&len8[0x3]);             //Len MSB
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&len8[0x2]);             //Len MSB - 1
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&len8[0x1]);             //Len MSB - 2
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&len8[0x0]);             //Len MSB - 3
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd);                   //Reserved byte
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd);                   //Transfer mode (not implemented)
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd);                   //File descriptor
+            ps2_card_backend->respond(0x0); mmce_receive(&len8[0x3]);             //Len MSB
+            ps2_card_backend->respond(0x0); mmce_receive(&len8[0x2]);             //Len MSB - 1
+            ps2_card_backend->respond(0x0); mmce_receive(&len8[0x1]);             //Len MSB - 2
+            ps2_card_backend->respond(0x0); mmce_receive(&len8[0x0]);             //Len MSB - 3
             op_data->fd = (int)cmd;
 
             log(LOG_INFO, "%s: fd: %i, len %u\n", __func__, op_data->fd, op_data->length);
@@ -428,10 +458,11 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_mmceman_fs_signal_operation(MMCEMAN_FS_VALIDATE_FD);
             ps2_mmceman_fs_wait_ready();
 
-            if (op_data->rv == -1) {
+            if (op_data->rv < 0 || !op_data->length) {
                 log(LOG_ERROR, "%s: bad fd: %i, abort\n", __func__, op_data->fd);
                 ps2_card_backend->respond(0x1);    //Return 1
-                return;             //Abort
+                ps2_mmceman_abort_transfer();
+                return;
             }
 
             MP_SIGNAL_OP();
@@ -442,7 +473,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             while(op_data->chunk_state[op_data->tail_idx] != CHUNK_STATE_READY && op_data->transfer_failed != 1) {
 
                 //Set by /CS high INTR, catch timeout condition
-                if (mmceman_timeout_detected)
+                if (mmce_read_cancelled())
                     return;
 
                 log(LOG_TRACE, "w: %u s:%u\n", op_data->tail_idx, op_data->chunk_state[op_data->tail_idx]);
@@ -451,11 +482,12 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
                 if (op_data->chunk_state[op_data->tail_idx] == CHUNK_STATE_INVALID) {
 
                     //Failed to read ANY bytes
-                    if (op_data->rv == 0) {
+                    if (op_data->rv <= 0) {
                         log(LOG_ERROR, "Failed to read any data for chunk\n");
                         op_data->chunk_state[op_data->tail_idx] = CHUNK_STATE_NOT_READY;
                         ps2_card_backend->respond(0x1);    //Return 1
-                        return;             //Abort
+                        ps2_mmceman_abort_transfer();
+                        return;
 
                     //Got some bytes
                     } else {
@@ -467,7 +499,8 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             }
 
             //Place the first byte of the chunk in TX FIFO on reset to ensure proper alignment
-            ps2_mmceman_queue_tx(op_data->buffer[op_data->tail_idx][0]);
+            if (!ps2_mmceman_queue_tx(op_data->buffer[op_data->tail_idx][0]))
+                return;
 
             //Jump to this function after /CS triggered reset
             ps2_mmceman_set_cb(&ps2_mmceman_cmd_fs_read);
@@ -482,7 +515,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
 
         //Packet #2 - n: Raw chunk data
         case 1:
-            receiveOrNextCmd(&cmd); //Padding
+            mmce_receive(&cmd); //Padding
 
             op_data->bytes_transferred += 1; //Byte that went out on the tx fifo at the start
 
@@ -516,7 +549,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
                     while(op_data->chunk_state[next_chunk] != CHUNK_STATE_READY && op_data->transfer_failed != 1) {
 
                         //Set by /CS high INTR, catch timeout condition
-                        if (mmceman_timeout_detected)
+                        if (mmce_read_cancelled())
                             return;
 
                         log(LOG_TRACE, "w: %u s:%u\n", next_chunk, op_data->chunk_state[next_chunk]);
@@ -529,7 +562,8 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
                     }
 
                     //Place the first byte of the chunk in TX FIFO on reset to ensure proper alignment
-                    ps2_mmceman_queue_tx(op_data->buffer[next_chunk][0]);
+                    if (!ps2_mmceman_queue_tx(op_data->buffer[next_chunk][0]))
+                        return;
                 }
             }
 
@@ -560,14 +594,14 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_mmceman_set_cb(NULL);
             mmceman_transfer_stage = 0;
 
-            receiveOrNextCmd(&cmd); //Padding
+            mmce_receive(&cmd); //Padding
 
             bytes8 = (uint8_t*)&op_data->bytes_read;
 
-            ps2_card_backend->respond(bytes8[0x3]); receiveOrNextCmd(&cmd); //Bytes read
-            ps2_card_backend->respond(bytes8[0x2]); receiveOrNextCmd(&cmd);
-            ps2_card_backend->respond(bytes8[0x1]); receiveOrNextCmd(&cmd);
-            ps2_card_backend->respond(bytes8[0x0]); receiveOrNextCmd(&cmd);
+            ps2_card_backend->respond(bytes8[0x3]); mmce_receive(&cmd); //Bytes read
+            ps2_card_backend->respond(bytes8[0x2]); mmce_receive(&cmd);
+            ps2_card_backend->respond(bytes8[0x1]); mmce_receive(&cmd);
+            ps2_card_backend->respond(bytes8[0x0]); mmce_receive(&cmd);
 
             log(LOG_INFO, "%s: read: %u\n", __func__, op_data->bytes_read);
 
@@ -609,13 +643,13 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
 
             len8 = (uint8_t*)&op_data->length;
 
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);                   //Reserved byte
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);                   //Transfer mode (Unused)
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);                   //File descriptor
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&len8[0x3]);             //Len MSB
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&len8[0x2]);             //Len MSB - 1
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&len8[0x1]);             //Len MSB - 2
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&len8[0x0]);             //Len MSB - 3
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd);                   //Reserved byte
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd);                   //Transfer mode (Unused)
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd);                   //File descriptor
+            ps2_card_backend->respond(0x0); mmce_receive(&len8[0x3]);             //Len MSB
+            ps2_card_backend->respond(0x0); mmce_receive(&len8[0x2]);             //Len MSB - 1
+            ps2_card_backend->respond(0x0); mmce_receive(&len8[0x1]);             //Len MSB - 2
+            ps2_card_backend->respond(0x0); mmce_receive(&len8[0x0]);             //Len MSB - 3
 
             op_data->fd = (int)cmd;
 
@@ -641,7 +675,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
 
         //Packet #2 - n: Poll ready
         case 1:
-            receiveOrNextCmd(&cmd);
+            mmce_receive(&cmd);
 
             ps2_mmceman_fs_wait_ready();
 
@@ -658,7 +692,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
         //Packet #n + 1: Read bytes
         case 2:
             //Add first byte to buffer
-            receiveOrNextCmd(&cmd);
+            mmce_receive(&cmd);
             op_data->buffer[op_data->tail_idx][0] = cmd;
             op_data->bytes_transferred++;
 
@@ -674,7 +708,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
                 //receive rest of bytes
                 for (uint32_t i = 1; i <= bytes_left_in_packet; i++) {
                     ps2_card_backend->respond(0x0);
-                    receiveOrNextCmd((uint8_t*)&op_data->buffer[op_data->tail_idx][i]);
+                    mmce_receive((uint8_t*)&op_data->buffer[op_data->tail_idx][i]);
                 }
 
                 //Update count
@@ -711,12 +745,12 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
 
             bytes8 = (uint8_t*)&op_data->bytes_written;
 
-            receiveOrNextCmd(&cmd); //Padding
+            mmce_receive(&cmd); //Padding
 
-            ps2_card_backend->respond(bytes8[0x3]); receiveOrNextCmd(&cmd);
-            ps2_card_backend->respond(bytes8[0x2]); receiveOrNextCmd(&cmd);
-            ps2_card_backend->respond(bytes8[0x1]); receiveOrNextCmd(&cmd);
-            ps2_card_backend->respond(bytes8[0x0]); receiveOrNextCmd(&cmd);
+            ps2_card_backend->respond(bytes8[0x3]); mmce_receive(&cmd);
+            ps2_card_backend->respond(bytes8[0x2]); mmce_receive(&cmd);
+            ps2_card_backend->respond(bytes8[0x1]); mmce_receive(&cmd);
+            ps2_card_backend->respond(bytes8[0x0]); mmce_receive(&cmd);
 
             log(LOG_INFO, "%s: written: %u\n", __func__, op_data->bytes_written);
 
@@ -743,16 +777,16 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
     op_data->offset = 0;
     op_data->whence = 0;
 
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);        //Reserved
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);        // File Descriptor
+    ps2_card_backend->respond(0x0); mmce_receive(&cmd);        //Reserved
+    ps2_card_backend->respond(0x0); mmce_receive(&cmd);        // File Descriptor
 
     op_data->fd = (int)cmd;
 
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&offset8[0x3]);
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&offset8[0x2]);
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&offset8[0x1]);
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&offset8[0x0]);
-    ps2_card_backend->respond(0x0); receiveOrNextCmd((uint8_t*)&op_data->whence);
+    ps2_card_backend->respond(0x0); mmce_receive(&offset8[0x3]);
+    ps2_card_backend->respond(0x0); mmce_receive(&offset8[0x2]);
+    ps2_card_backend->respond(0x0); mmce_receive(&offset8[0x1]);
+    ps2_card_backend->respond(0x0); mmce_receive(&offset8[0x0]);
+    ps2_card_backend->respond(0x0); mmce_receive((uint8_t*)&op_data->whence);
 
     log(LOG_INFO, "%s: fd: %i, offset: %lli, whence: %u\n", __func__, op_data->fd, (long long int)op_data->offset, op_data->whence);
 
@@ -777,10 +811,10 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
 
     position8 = (uint8_t*)&op_data->position;
 
-    ps2_card_backend->respond(position8[0x3]); receiveOrNextCmd(&cmd);
-    ps2_card_backend->respond(position8[0x2]); receiveOrNextCmd(&cmd);
-    ps2_card_backend->respond(position8[0x1]); receiveOrNextCmd(&cmd);
-    ps2_card_backend->respond(position8[0x0]); receiveOrNextCmd(&cmd);
+    ps2_card_backend->respond(position8[0x3]); mmce_receive(&cmd);
+    ps2_card_backend->respond(position8[0x2]); mmce_receive(&cmd);
+    ps2_card_backend->respond(position8[0x1]); mmce_receive(&cmd);
+    ps2_card_backend->respond(position8[0x0]); mmce_receive(&cmd);
 
     log(LOG_INFO, "%s: position %llu\n", __func__, (long long unsigned int)op_data->position);
 
@@ -804,7 +838,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_mmceman_fs_wait_ready();
             op_data = ps2_mmceman_fs_get_op_data();
 
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd); //Reserved
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd); //Reserved
 
             ps2_mmceman_set_cb(&ps2_mmceman_cmd_fs_remove);
             mmceman_transfer_stage = 1;
@@ -835,8 +869,8 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
 
             ps2_mmceman_fs_wait_ready();
 
-            receiveOrNextCmd(&cmd); //Padding
-            ps2_card_backend->respond(op_data->rv); receiveOrNextCmd(&cmd); //Return value
+            mmce_receive(&cmd); //Padding
+            ps2_card_backend->respond(op_data->rv); mmce_receive(&cmd); //Return value
 
             log(LOG_INFO, "%s: rv: %i\n", __func__, op_data->rv);
 
@@ -861,7 +895,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_mmceman_fs_wait_ready();
             op_data = ps2_mmceman_fs_get_op_data();
 
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd); //Reserved
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd); //Reserved
 
             ps2_mmceman_set_cb(&ps2_mmceman_cmd_fs_mkdir);
             mmceman_transfer_stage = 1;
@@ -891,8 +925,8 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
 
             ps2_mmceman_fs_wait_ready();
 
-            receiveOrNextCmd(&cmd); //padding
-            ps2_card_backend->respond(op_data->rv); receiveOrNextCmd(&cmd); //Return value
+            mmce_receive(&cmd); //padding
+            ps2_card_backend->respond(op_data->rv); mmce_receive(&cmd); //Return value
 
             log(LOG_INFO, "%s: rv: %i\n", __func__, op_data->rv);
 
@@ -917,7 +951,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_mmceman_fs_wait_ready();
             op_data = ps2_mmceman_fs_get_op_data();
 
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd); //Reserved
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd); //Reserved
 
             ps2_mmceman_set_cb(&ps2_mmceman_cmd_fs_rmdir);
             mmceman_transfer_stage = 1;
@@ -947,8 +981,8 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_mmceman_set_cb(NULL);
             ps2_mmceman_fs_wait_ready();
 
-            receiveOrNextCmd(&cmd); //Padding
-            ps2_card_backend->respond(op_data->rv); receiveOrNextCmd(&cmd); //Return value
+            mmce_receive(&cmd); //Padding
+            ps2_card_backend->respond(op_data->rv); mmce_receive(&cmd); //Return value
 
             log(LOG_INFO, "%s: rv: %i\n", __func__, op_data->rv);
 
@@ -974,7 +1008,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_mmceman_fs_wait_ready();
             op_data = ps2_mmceman_fs_get_op_data();
 
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd); //Reserved
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd); //Reserved
 
             ps2_mmceman_set_cb(&ps2_mmceman_cmd_fs_dopen);
             mmceman_transfer_stage = 1;
@@ -1003,10 +1037,10 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             mmceman_transfer_stage = 0;
             ps2_mmceman_set_cb(NULL);
 
-            receiveOrNextCmd(&cmd); //Padding
+            mmce_receive(&cmd); //Padding
 
             ps2_mmceman_fs_wait_ready();
-            ps2_card_backend->respond(op_data->fd);  receiveOrNextCmd(&cmd); //File descriptor
+            ps2_card_backend->respond(op_data->fd);  mmce_receive(&cmd); //File descriptor
 
             log(LOG_INFO, "%s: rv: %i, fd: %i\n", __func__, op_data->rv, op_data->fd);
 
@@ -1028,8 +1062,8 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
     ps2_mmceman_fs_wait_ready();
     op_data = ps2_mmceman_fs_get_op_data();
 
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);    //Reservered
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);    //File descriptor
+    ps2_card_backend->respond(0x0); mmce_receive(&cmd);    //Reservered
+    ps2_card_backend->respond(0x0); mmce_receive(&cmd);    //File descriptor
 
     op_data->fd = cmd;
 
@@ -1063,8 +1097,8 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_mmceman_fs_wait_ready();
             op_data = ps2_mmceman_fs_get_op_data();
 
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);    //Reservered
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);    //File descriptor
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd);    //Reservered
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd);    //File descriptor
 
             op_data->fd = cmd;
 
@@ -1099,7 +1133,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
 
         //Packet #n + 1: io_stat_t and filename len
         case 1:
-            receiveOrNextCmd(&cmd); //Padding
+            mmce_receive(&cmd); //Padding
 
             ps2_card_backend->respond(op_data->fileio_stat.mode >> 24);
             ps2_card_backend->respond(op_data->fileio_stat.mode >> 16);
@@ -1141,7 +1175,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             mmceman_transfer_stage = 3;
 
             do {
-                ps2_card_backend->respond(op_data->buffer[0][idx++]); receiveOrNextCmd(&cmd);
+                ps2_card_backend->respond(op_data->buffer[0][idx++]); mmce_receive(&cmd);
             } while (((size_t)idx < MMCEMAN_PATH_BUFFER_SIZE) && (op_data->buffer[0][idx] != 0x0));
 
             ps2_card_backend->respond(0x0); //Null term
@@ -1149,7 +1183,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
 
         //Packet #n + 3: Term
         case 3:
-            receiveOrNextCmd(&cmd);     //Padding
+            mmce_receive(&cmd);     //Padding
             ps2_card_backend->respond(op_data->it_fd[op_data->fd]); //iterator fd
 
             ps2_mmceman_set_cb(NULL);
@@ -1176,7 +1210,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_mmceman_fs_wait_ready();
             op_data = ps2_mmceman_fs_get_op_data();
 
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd); //Reservered
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd); //Reservered
 
             ps2_mmceman_set_cb(&ps2_mmceman_cmd_fs_getstat);
             mmceman_transfer_stage = 1;
@@ -1202,7 +1236,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
 
         //Packet #2: io_stat_t, rv, and term
         case 2:
-            receiveOrNextCmd(&cmd);     //Padding
+            mmce_receive(&cmd);     //Padding
             ps2_mmceman_fs_wait_ready();//Finish open
 
             MP_SIGNAL_OP();
@@ -1277,20 +1311,20 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
     op_data->whence64 = 0;
     op_data->position64 = 0;
 
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd); //padding
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd); // File Descriptor
+    ps2_card_backend->respond(0x0); mmce_receive(&cmd); //padding
+    ps2_card_backend->respond(0x0); mmce_receive(&cmd); // File Descriptor
     op_data->fd = (int)cmd;
 
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&offset8[0x7]);
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&offset8[0x6]);
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&offset8[0x5]);
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&offset8[0x4]);
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&offset8[0x3]);
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&offset8[0x2]);
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&offset8[0x1]);
-    ps2_card_backend->respond(0x0); receiveOrNextCmd(&offset8[0x0]);
+    ps2_card_backend->respond(0x0); mmce_receive(&offset8[0x7]);
+    ps2_card_backend->respond(0x0); mmce_receive(&offset8[0x6]);
+    ps2_card_backend->respond(0x0); mmce_receive(&offset8[0x5]);
+    ps2_card_backend->respond(0x0); mmce_receive(&offset8[0x4]);
+    ps2_card_backend->respond(0x0); mmce_receive(&offset8[0x3]);
+    ps2_card_backend->respond(0x0); mmce_receive(&offset8[0x2]);
+    ps2_card_backend->respond(0x0); mmce_receive(&offset8[0x1]);
+    ps2_card_backend->respond(0x0); mmce_receive(&offset8[0x0]);
 
-    ps2_card_backend->respond(0x0); receiveOrNextCmd((uint8_t*)&op_data->whence64);
+    ps2_card_backend->respond(0x0); mmce_receive((uint8_t*)&op_data->whence64);
 
     log(LOG_INFO, "%s: fd: %i, whence: %u, offset: %llu\n", __func__, op_data->fd, op_data->whence, (long long unsigned int)op_data->offset);
 
@@ -1316,14 +1350,14 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
     ps2_mmceman_fs_signal_operation(MMCEMAN_FS_LSEEK64);
     ps2_mmceman_fs_wait_ready();
 
-    ps2_card_backend->respond(position8[0x7]); receiveOrNextCmd(&cmd);
-    ps2_card_backend->respond(position8[0x6]); receiveOrNextCmd(&cmd);
-    ps2_card_backend->respond(position8[0x5]); receiveOrNextCmd(&cmd);
-    ps2_card_backend->respond(position8[0x4]); receiveOrNextCmd(&cmd);
-    ps2_card_backend->respond(position8[0x3]); receiveOrNextCmd(&cmd);
-    ps2_card_backend->respond(position8[0x2]); receiveOrNextCmd(&cmd);
-    ps2_card_backend->respond(position8[0x1]); receiveOrNextCmd(&cmd);
-    ps2_card_backend->respond(position8[0x0]); receiveOrNextCmd(&cmd);
+    ps2_card_backend->respond(position8[0x7]); mmce_receive(&cmd);
+    ps2_card_backend->respond(position8[0x6]); mmce_receive(&cmd);
+    ps2_card_backend->respond(position8[0x5]); mmce_receive(&cmd);
+    ps2_card_backend->respond(position8[0x4]); mmce_receive(&cmd);
+    ps2_card_backend->respond(position8[0x3]); mmce_receive(&cmd);
+    ps2_card_backend->respond(position8[0x2]); mmce_receive(&cmd);
+    ps2_card_backend->respond(position8[0x1]); mmce_receive(&cmd);
+    ps2_card_backend->respond(position8[0x0]); mmce_receive(&cmd);
 
     log(LOG_INFO, "%s: position: %llu\n", __func__, (long long unsigned int)op_data->position);
 
@@ -1347,7 +1381,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_mmceman_fs_wait_ready();            //Wait for file handling to be ready
             op_data = ps2_mmceman_fs_get_op_data();    //Get pointer to mmce fs op_data
 
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd);            //Reserved byte
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd);            //Reserved byte
 
             //Jump to this function after /CS triggered reset
             ps2_mmceman_set_cb(&ps2_mmceman_cmd_fs_rename);
@@ -1434,17 +1468,18 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             memset((void*)op_data->chunk_state, CHUNK_STATE_NOT_READY, sizeof(op_data->chunk_state));
             op_data->transfer_failed = 0;
 
+            op_data->use_read_ahead = 0;
             sector = 0;
             count  = 0;
 
             sector8 = (uint8_t*)&sector;
             count8  = (uint8_t*)&count;
 
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd); //Reserved byte
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd); //File descriptor
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&sector8[0x2]);
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&sector8[0x1]);
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&sector8[0x0]);
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd); //Reserved byte
+            ps2_card_backend->respond(0x0); mmce_receive(&cmd); //File descriptor
+            ps2_card_backend->respond(0x0); mmce_receive(&sector8[0x2]);
+            ps2_card_backend->respond(0x0); mmce_receive(&sector8[0x1]);
+            ps2_card_backend->respond(0x0); mmce_receive(&sector8[0x0]);
             op_data->fd = (int)cmd;
 
             offset = ((uint64_t)sector) * 2048;
@@ -1476,10 +1511,16 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
                 }
             }
 
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&count8[0x2]);
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&count8[0x1]);
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&count8[0x0]);
+            ps2_card_backend->respond(0x0); mmce_receive(&count8[0x2]);
+            ps2_card_backend->respond(0x0); mmce_receive(&count8[0x1]);
+            ps2_card_backend->respond(0x0); mmce_receive(&count8[0x0]);
 
+            if (!count || count > UINT32_MAX / 2048 ||
+                (!op_data->use_read_ahead && (uint64_t)op_data->position64 != offset)) {
+                ps2_card_backend->respond(0x1);
+                ps2_mmceman_abort_transfer();
+                return;
+            }
             op_data->length = count * 2048;
 
             MP_SIGNAL_OP();
@@ -1492,7 +1533,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
                 while(op_data->chunk_state[op_data->tail_idx] != CHUNK_STATE_READY) {
 
                     //Set by /CS high INTR, catch timeout condition
-                    if (mmceman_timeout_detected)
+                    if (mmce_read_cancelled())
                         return;
 
                     log(LOG_TRACE, "w: %u s:%u\n", op_data->tail_idx, op_data->chunk_state[op_data->tail_idx]);
@@ -1502,20 +1543,22 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
                         log(LOG_ERROR, "Failed to read chunk, got CHUNK_STATE_INVALID, aborting\n");
                         op_data->chunk_state[op_data->tail_idx] = CHUNK_STATE_NOT_READY;
                         ps2_card_backend->respond(0x1);    //Return 1
-                        mmceman_op_in_progress = false;
-                        return;             //Abort
+                        ps2_mmceman_abort_transfer();
+                        return;
                     }
 
                     sleep_us(1);
                 }
 
                 //Place the first byte of the chunk in TX FIFO on reset to ensure proper alignment
-                ps2_mmceman_queue_tx(op_data->buffer[op_data->tail_idx][0]);
+                if (!ps2_mmceman_queue_tx(op_data->buffer[op_data->tail_idx][0]))
+                    return;
 
             //We already have a chunk ahead, no need to wait
             } else {
                 //Place the first byte of the chunk in TX FIFO on reset to ensure proper alignment
-                ps2_mmceman_queue_tx(op_data->read_ahead.buffer[0]);
+                if (!ps2_mmceman_queue_tx(op_data->read_ahead.buffer[0]))
+                    return;
             }
 
             ps2_mmceman_set_cb(&ps2_mmceman_cmd_fs_read_sector);
@@ -1526,7 +1569,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
         break;
 
         case 1:
-            receiveOrNextCmd(&cmd); //Padding
+            mmce_receive(&cmd); //Padding
 
             op_data->bytes_transferred += 1; //Byte that went out on the tx fifo at the start
 
@@ -1569,7 +1612,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
                 while(op_data->chunk_state[next_chunk] != CHUNK_STATE_READY && op_data->transfer_failed != 1) {
 
                     //Set by /CS high INTR, catch timeout condition
-                    if (mmceman_timeout_detected)
+                    if (mmce_read_cancelled())
                         return;
 
                     log(LOG_TRACE, "w: %u s:%u\n", next_chunk, op_data->chunk_state[next_chunk]);
@@ -1582,7 +1625,8 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
                 }
 
                 //Place the first byte of the chunk in TX FIFO on reset to ensure proper alignment
-                ps2_mmceman_queue_tx(op_data->buffer[next_chunk][0]);
+                if (!ps2_mmceman_queue_tx(op_data->buffer[next_chunk][0]))
+                    return;
             }
 
             //Update transferred count
@@ -1617,7 +1661,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
         break;
 
         case 2:
-            receiveOrNextCmd(&cmd); //Padding
+            mmce_receive(&cmd); //Padding
 
             //Get sectors read count
             op_data->bytes_read = op_data->bytes_read / 2048;
@@ -1627,9 +1671,9 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             count8 = (uint8_t*)&op_data->bytes_read;
 
             //Sectors read
-            ps2_card_backend->respond(count8[0x2]); receiveOrNextCmd(&cmd);
-            ps2_card_backend->respond(count8[0x1]); receiveOrNextCmd(&cmd);
-            ps2_card_backend->respond(count8[0x0]); receiveOrNextCmd(&cmd);
+            ps2_card_backend->respond(count8[0x2]); mmce_receive(&cmd);
+            ps2_card_backend->respond(count8[0x1]); mmce_receive(&cmd);
+            ps2_card_backend->respond(count8[0x0]); mmce_receive(&cmd);
 
             ps2_mmceman_fs_signal_operation(MMCEMAN_FS_READ_AHEAD);
 

@@ -27,7 +27,7 @@ extern char mmceman_gameid[251];
 void ps2_mmceman_task(void);
 
 void ps2_mmceman_set_cb(void (*cb)(void));
-void ps2_mmceman_queue_tx(uint8_t byte);
+bool ps2_mmceman_queue_tx(uint8_t byte);
 
 bool ps2_mmceman_set_gameid(const uint8_t* game_id);
 const char* ps2_mmceman_get_gameid(void);
