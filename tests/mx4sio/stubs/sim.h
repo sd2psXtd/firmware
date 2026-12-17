@@ -36,9 +36,8 @@ typedef struct {
 } pio_hw_t;
 typedef pio_hw_t *PIO;
 
-static pio_hw_t sim_pio0_hw, sim_pio1_hw;
+static pio_hw_t sim_pio0_hw;
 #define pio0 (&sim_pio0_hw)
-#define pio1 (&sim_pio1_hw)
 #define PIO_SM0_SHIFTCTRL_FJOIN_TX_BITS (1u << 30)
 
 typedef struct {
