@@ -1,10 +1,10 @@
 #!/bin/sh
 # Host test of the single-file disc image and blob views (see test_mmce_image.c).
-# Needs ps1-mmce/tools/mmce_disc.py (MMCE_DISC_TOOL, default ../../../../../ps1-mmce/tools/mmce_disc.py).
+# Default to tools/mmce_disc.py from sd2psXtd/ps1-mmce at 2bce8cd83a3e4969693e6a754cb7a46bdbf26600.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 fw=$(cd "$here/../../.." && pwd)
-tool=${MMCE_DISC_TOOL:-$fw/../../ps1-mmce/tools/mmce_disc.py}
+tool=${MMCE_DISC_TOOL:-$here/sdk/mmce_disc.py}
 work=$(mktemp -d "${TMPDIR:-/tmp}/mmce-image.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 python3 - "$work" <<'PY'
