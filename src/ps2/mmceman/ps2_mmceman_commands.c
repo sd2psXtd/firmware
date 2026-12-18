@@ -1402,6 +1402,10 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
     uint32_t bytes_left_in_packet;
     uint64_t offset;
 
+    enum SECTORSIZES {SECTOR_CDVD=0x00, SECTOR_ATAD=0x01, SECTOR_CDVD_LEGACY=0xFF};
+    uint32_t sectorsizes[2] = {2048, 512}; // SECTOR_CDVD, SECTOR_ATAD
+    uint32_t sectorsize;
+    
     switch(mmceman_transfer_stage) {
         case 0:
             MP_CMD_START();
@@ -1422,14 +1426,18 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             sector8 = (uint8_t*)&sector;
             count8  = (uint8_t*)&count;
 
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd); //Reserved byte
-            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd); //File descriptor
+            ps2_card_backend->respond(0x0); receiveOrNextCmd(&cmd); //sectorsize enumerator, formerly reserved byte
+            if (cmd == SECTOR_ATAD)
+                sectorsize = SECTOR_ATAD; // we only actively mirror ATAD secsize
+            else
+                sectorsize = cmd = SECTOR_CDVD;
+            ps2_card_backend->respond(cmd); receiveOrNextCmd(&cmd); //File descriptor
             ps2_card_backend->respond(0x0); receiveOrNextCmd(&sector8[0x2]);
             ps2_card_backend->respond(0x0); receiveOrNextCmd(&sector8[0x1]);
             ps2_card_backend->respond(0x0); receiveOrNextCmd(&sector8[0x0]);
             op_data->fd = (int)cmd;
 
-            offset = ((uint64_t)sector) * 2048;
+            offset = ((uint64_t)sector) * sectorsizes[sectorsize];
 
             //chunk read ahead, skip seeking
             if (op_data->read_ahead.fd == op_data->fd && op_data->read_ahead.valid && op_data->read_ahead.pos == offset) {
@@ -1462,7 +1470,7 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             ps2_card_backend->respond(0x0); receiveOrNextCmd(&count8[0x1]);
             ps2_card_backend->respond(0x0); receiveOrNextCmd(&count8[0x0]);
 
-            op_data->length = count * 2048;
+            op_data->length = count * sectorsizes[sectorsize];
 
             MP_SIGNAL_OP();
             ps2_mmceman_fs_signal_operation(MMCEMAN_FS_READ);
@@ -1602,9 +1610,9 @@ inline __attribute__((always_inline)) void __time_critical_func(ps2_mmceman_cmd_
             receiveOrNextCmd(&cmd); //Padding
 
             //Get sectors read count
-            op_data->bytes_read = op_data->bytes_read / 2048;
+            op_data->bytes_read = op_data->bytes_read / sectorsizes[sectorsize];
 
-            log(LOG_INFO, "Sectors read %u of %u\n", op_data->bytes_read, op_data->length/2048);
+            log(LOG_INFO, "Sectors read %u of %u\n", op_data->bytes_read, op_data->length/sectorsizes[sectorsize]);
 
             count8 = (uint8_t*)&op_data->bytes_read;
 
