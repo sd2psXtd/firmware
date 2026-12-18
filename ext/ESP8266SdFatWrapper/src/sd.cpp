@@ -296,24 +296,6 @@ extern "C" int sd_iterate_dir(int dir, int it) {
     return it;
 }
 
-extern "C" int sd_iterate_dir_checked(int dir, int *entry) {
-    CHECK_FD(dir);
-    if (!entry || !files[dir].isDirectory())
-        return -1;
-    *entry = -1;
-    int fd;
-    for (fd = 0; fd < NUM_FILES; ++fd)
-        if (!files[fd].isOpen())
-            break;
-    if (fd == NUM_FILES)
-        return -2;
-    if (!files[fd].openNext(&files[dir], O_RDONLY))
-        return files[dir].getError() ? -1 : 0;
-    sd_append_mode[fd] = false;
-    *entry = fd;
-    return 1;
-}
-
 extern "C" size_t sd_get_name(int fd, char* name, size_t size) {
     if (fd < 0 || fd >= NUM_FILES || !files[fd].isOpen() || !name || !size)
         return 0;

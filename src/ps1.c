@@ -22,7 +22,6 @@
 #include "card_emu/ps1_memory_card.h"
 #include "card_emu/ps1_card_backend.h"
 #include "mmce/ps1_mmce.h"
-#include "mmce/ps1_mmce_fs.h"
 
 
 #ifdef PMC_BUTTONS
@@ -55,7 +54,6 @@ void ps1_init() {
 
     ps1_cardman_init();
     ps1_dirty_init();
-    ps1_mmce_fs_init();
 
 #if WITH_GUI
     gui_init();
@@ -76,7 +74,6 @@ void ps1_init() {
 
 bool ps1_task() {
     bool backend_running = ps1_card_backend_task();
-    ps1_mmce_fs_run();
     ps1_mmce_task();
 
 #if WITH_GUI
@@ -109,7 +106,6 @@ void ps1_deinit(void) {
 
     while(ps1_dirty_activity)
         ps1_dirty_task();
-    ps1_mmce_fs_reset();
     ps1_cardman_close();
     multicore_reset_core1();
 }

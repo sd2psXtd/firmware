@@ -32,13 +32,11 @@ static struct {
 #define PIN_PSX_DAT 20
 #define pio0 0
 #define pio_pindirs 0
-#define pio_y 2
 
 static void (*irq_handler)(void);
 static bool irq_enabled;
 static uint32_t gpio_events, claimed, enabled_sms, released_sms;
 static unsigned programs, next_offset;
-static uint mock_pc[4], mock_y[4];
 static bool (*mock_rx_fifo_empty)(void), (*mock_tx_fifo_full)(void);
 static bool mock_tx_fifo_pending;
 static uint32_t mock_rx_word, mock_tx_word;
@@ -100,13 +98,12 @@ static void pio_set_sm_mask_enabled(int pio, uint32_t mask, bool enabled) {
 static void pio_restart_sm_mask(int pio, uint32_t mask) { (void)pio; (void)mask; }
 static uint pio_encode_jmp(uint offset) { return 0x100u | offset; }
 static uint pio_encode_set(int destination, uint value) {
-    return destination == pio_y ? 0x200u | value : value;
+    (void)destination;
+    return value;
 }
-static uint pio_sm_get_pc(int pio, uint sm) { (void)pio; return mock_pc[sm]; }
 static void pio_sm_exec(int pio, uint sm, uint instruction) {
     (void)pio;
     if (instruction == 0) released_sms |= 1u << sm;
-    if (instruction & 0x200u) mock_y[sm] = instruction & 31u;
 }
 static void pio_sm_clear_fifos(int pio, uint sm) { (void)pio; (void)sm; }
 static void pio_sm_drain_tx_fifo(int pio, uint sm) { (void)pio; (void)sm; }

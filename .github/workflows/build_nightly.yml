@@ -23,15 +23,6 @@ jobs:
     - run: git submodule update --init --depth 1 ext/mce_common
     - name: Test PS1 backend lifecycle
       run: sh tests/ps1/run_tests.sh
-    - uses: actions/checkout@v4
-      with:
-        repository: sd2psXtd/ps1-mmce
-        ref: 2bce8cd83a3e4969693e6a754cb7a46bdbf26600
-        path: ps1-mmce
-    - name: Test MMCE disc images with and without PSRAM
-      env:
-        MMCE_DISC_TOOL: ${{ github.workspace }}/ps1-mmce/tools/mmce_disc.py
-      run: sh tests/ps1/mmce_image/run.sh
 
   test_mx4sio:
     runs-on: ubuntu-latest

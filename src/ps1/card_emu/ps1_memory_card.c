@@ -4,8 +4,6 @@
 #include "ps1_mc_internal.h"
 #include "ps1/mmce/ps1_mmce.h"
 #include "ps1/ps1_cardman.h"
-#include "ps1/mmce/ps1_mmce_fs.h"
-#include "ps1/mmce/ps1_mmce_fs_commands.h"
 #include "string.h"
 #include <settings.h>
 #include <stdbool.h>
@@ -427,7 +425,6 @@ static void __time_critical_func(mc_main_loop)(void) {
                 case 0x25: mc_mmce_next_index(); break;
                 case 0x26: mc_mmce_get_card_name(); break;
                 case 0x27: mc_mmce_reset(); break;
-                case 0x28: ps1_mmce_fs_command(); break;
                 case 'B': mc_cmd_read(true); break;
                 case 'R': mc_cmd_read(false); break;
                 case 'S': mc_cmd_get_card_id(); break;
@@ -463,9 +460,6 @@ static void __no_inline_not_in_flash_func(mc_main)(void) {
         /* Cancellation checks in the transport do not need a barrier.
            Acquire once here before consulting Core 0's mode selection. */
         (void)atomic_load_explicit(&ps1_mc_exit_request, memory_order_acquire);
-        /* Card switches and mode exits discard staged FS sessions. Ordinary
-           SEL boundaries between parameter and poll transfers do not. */
-        ps1_mmce_fs_commands_abort();
         ps1_card_backend->shutdown();
 
         log(LOG_TRACE, "%s exit\n", __func__);

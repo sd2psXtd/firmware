@@ -5,7 +5,6 @@
 #include "ps1/card_emu/ps1_memory_card.h"
 #include "ps1_cardman.h"
 #include "ps1_mmce.h"
-#include "ps1_mmce_fs.h"
 #include "debug.h"
 #include "game_db/game_db.h"
 #include "settings.h"
@@ -94,12 +93,10 @@ void ps1_mmce_task(void) {
     if ((mmce_switching_timeout < time_us_64())
         && !input_is_any_down()
         && (ps1_cardman_needs_update())
-        && ps1_card_backend_get()->idle()
-        && ps1_mmce_fs_can_switch_card()) {
+        && ps1_card_backend_get()->idle()) {
 
         ps1_memory_card_exit();
         ps1_mc_data_interface_flush();
-        ps1_mmce_fs_card_switch();
         ps1_cardman_close();
 #ifdef WITH_GUI
         gui_do_ps1_card_switch();

@@ -21,7 +21,6 @@ It provides the same functionality as the official stable firmware and extends i
 - **PS1:** Card Switch Controller Combo Support
 - **PS1:** Super fast FreePSXBoot
 - **PS1:** Net Yaroze Support
-- **PS1:** MMCE filesystem access and disc images
 - **General:** Settings file
 - **General:** Support for other RP2040-based MMCE devices
 - **General:** Per Card Config
@@ -72,7 +71,6 @@ The device remembers the mode across reboots. Hold the right button on the MX4SI
 - [USB interfaces](doc/usb.md) — USB mass storage, PS3 Memory Card Adaptor emulation, and USB-CDC commands.
 - [Display and menus](doc/gui.md) — main screen, status icons, and the on-device menu.
 - [Display customization](doc/customization.md) — startup splash and card images.
-- [PS1 MMCE filesystem protocol](doc/ps1-mmce-fs-protocol.md) — what the firmware implements of the PS1 MMCE SDK protocol.
 - [DevLink Mode](doc/devlink.md) — experimental PS1/PS2 development bridge over USB.
 - [Experimental MX4SIO mode](doc/gui.md#experimental-mx4sio-readwrite) — read/write physical SD access from a PS2, including the OLED selection screens.
 
