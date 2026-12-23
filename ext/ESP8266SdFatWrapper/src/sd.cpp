@@ -71,7 +71,9 @@ void sd_init(bool required) {
 
 extern "C" bool sd_is_initialized(void) { return initialized; }
 
-/* Exclusive block access, as used by FlipperMCE MMCE SD mode. Core 0 only. */
+/* Exclusive block access for USB storage and MX4SIO. Core 0 only. */
+static uint32_t raw_sectors;
+
 extern "C" bool sd_sync_device(void) {
     return sd.card()->syncDevice();
 }
@@ -87,16 +89,25 @@ extern "C" bool sd_unmount(void) {
         }
     }
     if (!sd_sync_device() || !ok) return false;
+    // Reading the CSD interrupts a stream. Snapshot capacity once per handover.
+    raw_sectors = sd.card()->sectorCount();
+    if (!raw_sectors)
+        return false;
     sd.end();
     initialized = false;
     return true;
 }
 
 extern "C" bool sd_remount(void) {
+    raw_sectors = 0;
     initialized = sd.volumeBegin();
     return initialized;
 }
-extern "C" uint32_t sd_sector_count(void) { return sd.card()->sectorCount(); }
+
+extern "C" uint32_t sd_sector_count(void) {
+    return initialized ? sd.card()->sectorCount() : raw_sectors;
+}
+
 /* Raw sector access for USB mass storage. These run inside TinyUSB callbacks
  * on core 0, so they must not block indefinitely: SdFat's own waits are
  * bounded, only the busy wait here needs a limit. A failed access closes the
@@ -113,12 +124,23 @@ static bool wait_not_busy(void) {
     return true;
 }
 
+static bool read_sector(uint32_t sector, uint8_t *dst) {
+    // Dedicated SPI keeps CMD18 open across reads. Some cards stop responding
+    // if that stream reaches the end of the medium. The base implementation
+    // stops any active stream (CMD12) before reading the last block with CMD17.
+    if (sector == raw_sectors - 1)
+        return sd.card()->SharedSpiCard::readSector(sector, dst);
+    return sd.card()->readSector(sector, dst);
+}
+
 static bool sector_access(uint32_t sector, uint8_t *dst, const uint8_t *src) {
+    if (sector >= raw_sectors)
+        return false;
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (attempt)
             sd.card()->syncDevice();
         if (wait_not_busy() &&
-            (dst ? sd.card()->readSector(sector, dst) : sd.card()->writeSector(sector, src)))
+            (dst ? read_sector(sector, dst) : sd.card()->writeSector(sector, src)))
             return true;
     }
     return false;
