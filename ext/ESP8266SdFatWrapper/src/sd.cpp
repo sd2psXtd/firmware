@@ -124,11 +124,14 @@ static bool wait_not_busy(void) {
     return true;
 }
 
+/* Dedicated SPI keeps CMD18 open across reads, and some cards stop responding
+ * if that stream comes up to the end of the medium (#139). The last 4 KiB is
+ * therefore read block by block, so the stream is stopped before it gets there. */
+#define SD_SINGLE_BLOCK_TAIL_SECTORS 8
+
 static bool read_sector(uint32_t sector, uint8_t *dst) {
-    // Dedicated SPI keeps CMD18 open across reads. Some cards stop responding
-    // if that stream reaches the end of the medium. The base implementation
-    // stops any active stream (CMD12) before reading the last block with CMD17.
-    if (sector == raw_sectors - 1)
+    // The base implementation stops any active stream (CMD12) before CMD17.
+    if (raw_sectors - sector <= SD_SINGLE_BLOCK_TAIL_SECTORS)
         return sd.card()->SharedSpiCard::readSector(sector, dst);
     return sd.card()->readSector(sector, dst);
 }

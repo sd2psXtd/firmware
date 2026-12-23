@@ -46,11 +46,13 @@ jobs:
     timeout-minutes: 5
     steps:
     - uses: actions/checkout@v4
-    - run: git submodule update --init --depth 1 ext/mce_common
+    - run: git submodule update --init --depth 1 ext/mce_common ext/ESP8266SdFat
     - name: Test DevLink bridge and CDC backlog
       run: sh tests/devlink/run.sh
     - name: Test USB mass storage
       run: sh tests/msc/run.sh
+    - name: Test raw SD access
+      run: sh tests/sd/run.sh
 
   build:
     # The CMake configure and build commands are platform agnostic and should work equally well on Windows or Mac.
