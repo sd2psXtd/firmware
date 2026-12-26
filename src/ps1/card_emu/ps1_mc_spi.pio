@@ -44,6 +44,32 @@ sendbit:
     jmp x-- sendbit
 .wrap
 
+.program burst_writer
+; READ_SECTORS_BURST data (doc/ps1-mmce-burst.md), run by the dat_writer state
+; machine between two bytes and left again when the burst is done
+; (ps1_pio_burst_arm, ps1_pio_burst_wait). DMA keeps the FIFO filled, SCK alone
+; paces it and no /ACK is requested. DAT is driven both ways, and each bit
+; follows right after the rising SCK edge that sampled the previous one: it has
+; almost a whole bit to settle. Autopull (8 bits) loads each byte.
+; SCK is ignored for 8 cycles (33 ns at 240 MHz) after each edge, so an edge
+; that rings is not counted twice. The shortest SCK level is 59 ns (reload 5).
+.wrap_target
+    out pins 1              [7]
+    wait 0 gpio PIN_PSX_CLK [7]
+    wait 1 gpio PIN_PSX_CLK
+.wrap
+
+.program burst_slow
+; The same for a console whose SCK has slow edges (a wired controller loads the
+; line): each bit follows the falling edge before the rising one that samples it.
+; It takes effect at the console after that one, and has half a bit more to
+; arrive than in burst_writer.
+.wrap_target
+    out pins 1              [7]
+    wait 1 gpio PIN_PSX_CLK [7]
+    wait 0 gpio PIN_PSX_CLK [3]
+.wrap
+
 .program ack_generator
 ; One request (irq 4, raised by dat_writer at the last rising SCK edge of a
 ; byte once the next response is queued) = one /ACK pulse. At PS1_ACK_CLKDIV
@@ -64,6 +90,12 @@ delay:
 .wrap
 
 % c-sdk {
+
+/* pio_add_program() returns a negative offset if they do not fit; cmd_reader is
+   loaded twice. */
+_Static_assert(2U * sizeof(cmd_reader_program_instructions) + sizeof(dat_writer_program_instructions) +
+               sizeof(burst_writer_program_instructions) + sizeof(ack_generator_program_instructions) <=
+               32U * sizeof(uint16_t), "PIO0 instruction memory full");
 
 #define PS1_CLKDIV 96
 #define PS1_ACK_CLKDIV 24          /* ack_generator: 0.1 us per cycle at 240 MHz */

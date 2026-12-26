@@ -8,6 +8,8 @@ add_library(ps1_card STATIC
             ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce.c
             ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs.c
             ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_disc.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_playlist.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_sound.c
             ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_commands.c
 
             ${CMAKE_CURRENT_SOURCE_DIR}/ps1_cardman.c
@@ -25,6 +27,7 @@ target_link_libraries(ps1_card
                             pico_stdlib
                             pico_multicore
                             hardware_pio
+                            hardware_dma
                             sd_fat
                             )
 

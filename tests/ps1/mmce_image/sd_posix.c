@@ -37,7 +37,9 @@ int sd_close(int fd) {
     return r;
 }
 void sd_flush(int fd) { if (fd >= 0 && fd < FILES && host[fd] >= 0) fsync(host[fd]); }
+volatile unsigned sd_posix_delay_us;   /* a slow card */
 int sd_read(int fd, void *buf, size_t count) {
+    if (sd_posix_delay_us) usleep(sd_posix_delay_us);
     if (fd < 0 || fd >= FILES || host[fd] < 0) return -1;
     size_t got = 0;
     while (got < count) {

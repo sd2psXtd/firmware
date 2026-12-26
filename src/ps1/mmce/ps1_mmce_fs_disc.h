@@ -35,6 +35,45 @@ void ps1_mmce_fs_disc_unmount(void);
 ps1_mmce_fs_result_t ps1_mmce_fs_disc_begin(uint32_t lba, uint32_t count, uint8_t format);
 uint16_t ps1_mmce_fs_disc_fill(uint8_t* block, uint16_t capacity, uint32_t stream_offset, ps1_mmce_fs_result_t* result);
 
+/* Core 0. SET_DISC_OVERLAY: from now on every read of the disc's sectors
+   (READ_SECTORS, bursts, the SECT view) sees the overlay in blob tag; four
+   zero bytes: none. Gone when the disc is unmounted. */
+ps1_mmce_fs_result_t ps1_mmce_fs_disc_set_overlay(const char tag[4], uint32_t guard);
+/* Puts the overlay's data over count bytes just read from position at of the
+   sector data. Returns the bytes that may be used: fewer when it meets a
+   guarded sector (*result ACCESS) or an I/O error. */
+uint32_t ps1_mmce_fs_disc_overlay_apply(uint32_t at, uint8_t* data, uint32_t count, ps1_mmce_fs_result_t* result);
+/* The overlay's second address range in the sector data, 0: no overlay. */
+uint32_t ps1_mmce_fs_disc_window(void);
+
+/* READ_SECTORS_BURST (doc/ps1-mmce-burst.md): Core 0 keeps the next sectors
+   ready to send, cut into pieces that each end in two checksum words. */
+#define PS1_MMCE_FS_DISC_BURST_MIN 256U
+/* Bursts only: from this sector on, four sectors of an audio track are one of XA-ADPCM. */
+#define PS1_MMCE_FS_DISC_SOUND_WINDOW 0x60000U
+typedef enum {
+    PS1_MMCE_FS_DISC_BURST_LOADING, /* not there yet */
+    PS1_MMCE_FS_DISC_BURST_READY,
+    PS1_MMCE_FS_DISC_BURST_ERROR,
+} ps1_mmce_fs_disc_burst_state_t;
+
+/* Core 1 (time critical), backend stopped or between two bytes. Asks for the
+   sectors from lba on; frames of an earlier request that fit are kept. */
+void ps1_mmce_fs_disc_burst_request(uint8_t handle, uint32_t lba, uint8_t format, uint16_t piece);
+/* Core 1. The sector is being sent next: older ones may be overwritten. It
+   stays valid until a later sector is announced, so it can be sent again. */
+void ps1_mmce_fs_disc_burst_advance(uint32_t lba);
+/* Core 1. Word-aligned wire data of an announced sector; *result on ERROR.
+   Pieces *zeros to ..._zeros_end() - 1 have only zero bytes. */
+ps1_mmce_fs_disc_burst_state_t ps1_mmce_fs_disc_burst_frame(uint32_t lba, const uint8_t** frame, uint8_t* zeros,
+                                                            ps1_mmce_fs_result_t* result);
+/* The whole pieces of a sector before its error correction. */
+static inline uint8_t ps1_mmce_fs_disc_burst_zeros_end(uint16_t size, uint16_t piece) {
+    return (uint8_t)((size < 2072U ? size : 2072U) / piece);
+}
+/* Core 0, while no operation runs: load one missing sector. False: nothing to do. */
+bool ps1_mmce_fs_disc_burst_task(void);
+
 /* Core 1 (time critical). track 0: summary (first, last, lead-out);
    1..99: type (0 audio, 1 mode1, 2 mode2), 0, INDEX 01 LBA. */
 ps1_mmce_fs_result_t ps1_mmce_fs_disc_toc(uint8_t track, uint8_t* a, uint8_t* b, uint32_t* lba);

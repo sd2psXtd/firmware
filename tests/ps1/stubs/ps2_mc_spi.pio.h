@@ -1,6 +1,5 @@
 #include "mock_pio.h"
 
-typedef int PIO;
 typedef int pio_sm_config;
 enum { PIO_FIFO_JOIN_RX, PIO_FIFO_JOIN_TX };
 

@@ -18,12 +18,21 @@ def sector(s, tag): return bytes(((s * 7 + i + tag) & 0xff) for i in range(2352)
                             '    INDEX 01 00:00:02\r\n', newline='')
 (root / 'g.sbi').write_bytes(b'SBI\0' + bytes([0, 2, 0x20, 1, 0x41, 1, 1, 0, 0, 0x23, 0, 0, 2, 0x20,
                                               0, 2, 0x40, 1, 0x41, 1, 1, 0, 0, 0x43, 0, 0, 2, 0x40]))
+# a second disc and playlists
+(root / 'set').mkdir()
+(root / 'h.bin').write_bytes(b''.join(sector(s, 0x99) for s in range(30)))
+(root / 'h.cue').write_text('FILE "h.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n')
+(root / 'set' / 'both.m3u').write_bytes(b'\xef\xbb\xbf#EXTM3U\r\n\r\n  /g.mmcd \r\n# the other one\r\nDisc 2 of the game with a rather long name, longer than one part that is read.mmcd')
+(root / 'hole.m3u').write_bytes(b'g.mmcd\nmissing.mmcd\nset\\Disc 2 of the game with a rather long name, longer than one part that is read.mmcd\n')
+(root / 'none.m3u').write_bytes(b'#EXTM3U\n\n')
+(root / 'long.m3u').write_bytes(b'x' * 300 + b'\n\xef\xbc\xa6.mmcd\n')
 PY
 for psram in 0 1; do
 python3 -I "$tool" pack "$work/g.cue" -o "$work/g.mmcd" > /dev/null
+python3 -I "$tool" pack "$work/h.cue" -o "$work/set/Disc 2 of the game with a rather long name, longer than one part that is read.mmcd" > /dev/null
 cc -DWITH_PSRAM=$psram -std=c11 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter \
    -I"$here/stubs" -I"$fw/src/ps1/mmce" -I"$fw/src" -I"$fw/ext/ESP8266SdFatWrapper/include" \
-   "$here/test_mmce_image.c" "$here/sd_posix.c" "$fw/src/ps1/mmce/ps1_mmce_fs.c" "$fw/src/ps1/mmce/ps1_mmce_fs_disc.c" \
+   "$here/test_mmce_image.c" "$here/sd_posix.c" "$fw/src/ps1/mmce/ps1_mmce_fs.c" "$fw/src/ps1/mmce/ps1_mmce_fs_disc.c" "$fw/src/ps1/mmce/ps1_mmce_fs_playlist.c" "$fw/src/ps1/mmce/ps1_mmce_fs_sound.c" \
    -o "$work/test"
 MMCE_TEST_ROOT="$work/" "$work/test"
 python3 -I "$tool" verify "$work/g.mmcd" > /dev/null

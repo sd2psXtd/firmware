@@ -20,6 +20,9 @@ capability version and byte framing.
 | Positionless read (READ_AT) | `14` | Stable, optional for clients |
 | Fast ACK request | reserved header byte `A5` | Stable, optional for clients |
 | Disc images | `10`–`13`, `15`–`17` | **Experimental** |
+| Disc sectors without /ACK ([READ_SECTORS_BURST](ps1-mmce-burst.md)) | `18`, `1A` | **Experimental**, not in the SDK |
+| Sectors of the disc from a blob (SET_DISC_OVERLAY, SDK document `ps1-mmce-disc.md`) | `19` | **Experimental** |
+| Games on several discs: `.m3u` playlists for OPEN_DISC, CHANGE_DISC (SDK document `ps1-mmce-disc.md`) | `1B` | **Experimental** |
 
 The disc commands (OPEN_DISC, GET_TOC, READ_SECTORS, CLOSE_DISC, GET_SUBQ,
 OPEN_DISC_BLOB, GET_SUBQ_AT) mount a single-file `.mmcd` image and serve its

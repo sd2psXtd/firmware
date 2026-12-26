@@ -44,6 +44,18 @@ typedef enum {
        (ps1-mmce/doc/ps1-mmce-image.md), answered with a handle frame. */
     PS1_MMCE_FS_CMD_OPEN_DISC_BLOB = 0x16,
     PS1_MMCE_FS_CMD_GET_SUBQ_AT = 0x17,
+    /* Sectors of the mounted disc without a per-byte /ACK, checksummed
+       (doc/ps1-mmce-burst.md). Unknown to a backend that cannot send bursts. */
+    PS1_MMCE_FS_CMD_READ_SECTORS_BURST = 0x18,
+#define PS1_MMCE_FS_BURST_ZEROS 4U /* bit in its format: the client takes "the rest of the sector is zero" */
+    /* disc handle, tag[4], guard:u32: replace sectors of the mounted disc by
+       those of a blob (ps1-mmce/doc/ps1-mmce-disc.md). */
+    PS1_MMCE_FS_CMD_SET_DISC_OVERLAY = 0x19,
+    /* READ_SECTORS_BURST with one parameter instead of eleven bytes. */
+    PS1_MMCE_FS_CMD_READ_NEXT_BURST = 0x1A,
+    /* disc handle, number: another image of the playlist behind the same
+       handle (ps1-mmce/doc/ps1-mmce-disc.md). */
+    PS1_MMCE_FS_CMD_CHANGE_DISC = 0x1B,
 } ps1_mmce_fs_command_t;
 
 /* Core 1 entry point for memory-card command 0x28. */

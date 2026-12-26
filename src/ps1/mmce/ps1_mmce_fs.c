@@ -11,6 +11,7 @@
 #include "pico/time.h"
 #include "ps1_mmce_fs_seek.h"
 #include "ps1_mmce_fs_disc.h"
+#include "ps1_mmce_fs_playlist.h"
 #include "sd.h"
 #include "bigmem.h"
 
@@ -45,6 +46,8 @@ typedef struct {
     uint8_t access; /* 0 read, 1 replace, 2 update */
     char tag[4];
     uint64_t base, size;
+    bool sectors;    /* the SECT view */
+    uint32_t window; /* SECT: added to its position (ps1_mmce_fs_disc_window) */
     char path[PS1_MMCE_FS_PHYSICAL_PATH_MAX];
 } fs_handle_t;
 
@@ -93,6 +96,11 @@ _Static_assert(FS_WORK_OFFSET + sizeof(fs_workspace_t) <= sizeof(bigmem.ps2.dirt
 _Static_assert((FS_RA_SIZE & (FS_RA_SIZE - 1U)) == 0U, "READ_AT ring size must be a power of two");
 #define FS_RA_CHUNK 512U   /* bytes per SD read: bounds ps1_mmce_fs_ra_quiesce */
 static bool fs_disc_stream_started;
+/* The mounted image's number in its playlist, 1 without one, and the overlay
+   that the client set on each image (SET_DISC_OVERLAY). */
+#define FS_DISCS_MAX 16U
+static uint8_t fs_disc_number;
+static struct { char tag[4]; uint32_t guard; } fs_disc_overlay[FS_DISCS_MAX];
 static bool fs_root_ready;
 static bool fs_initialized;
 
@@ -237,7 +245,8 @@ static bool fs_path_is_open(const char* physical) {
     for (uint8_t i = 0U; i < PS1_MMCE_FS_MAX_HANDLES && !is_open; ++i) {
         is_open = fs_handles[i].used && strcmp(fs_handles[i].path, physical) == 0;
     }
-    return is_open;
+    const char* image = ps1_mmce_fs_disc_path(); /* not the handle's path if that is a playlist */
+    return is_open || (image != NULL && strcmp(image, physical) == 0);
 }
 
 static bool fs_open_flags_valid(uint8_t flags) {
@@ -409,6 +418,23 @@ static void fs_close_all(void) {
 
 static void fs_publish_read_buffer(uint8_t head, uint16_t bytes_read, bool full_block);
 
+/* Mounts image number of the playlist at path; an image is a list of one. */
+static ps1_mmce_fs_result_t fs_mount_number(const char* path, unsigned number) {
+    char physical[PS1_MMCE_FS_PHYSICAL_PATH_MAX];
+    ps1_mmce_fs_result_t result = number <= (ps1_mmce_fs_is_playlist(path) ? FS_DISCS_MAX : 1U)
+                                      ? PS1_MMCE_FS_RESULT_OK : PS1_MMCE_FS_RESULT_RANGE;
+    if (result == PS1_MMCE_FS_RESULT_OK && ps1_mmce_fs_is_playlist(path)) {
+        result = ps1_mmce_fs_playlist_entry(path, number, physical, sizeof(physical));
+        path = physical;
+    }
+    if (result == PS1_MMCE_FS_RESULT_OK) {
+        ps1_mmce_fs_disc_unmount();
+        result = ps1_mmce_fs_disc_mount(path);
+        fs_disc_number = (uint8_t)number;
+    }
+    return result;
+}
+
 static void fs_open_disc(void) {
     char physical[PS1_MMCE_FS_PHYSICAL_PATH_MAX];
     ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
@@ -425,8 +451,15 @@ static void fs_open_disc(void) {
     if (result == PS1_MMCE_FS_RESULT_OK && slot < 0) {
         result = PS1_MMCE_FS_RESULT_NO_HANDLES;
     }
+    if (result == PS1_MMCE_FS_RESULT_OK && ps1_mmce_fs_disc_path() != NULL) {
+        result = PS1_MMCE_FS_RESULT_NO_HANDLES; /* one disc at a time */
+    }
     if (result == PS1_MMCE_FS_RESULT_OK) {
-        result = ps1_mmce_fs_disc_mount(physical);
+        memset(fs_disc_overlay, 0, sizeof(fs_disc_overlay));
+        result = fs_mount_number(physical, 1U);
+        if (result == PS1_MMCE_FS_RESULT_RANGE) {
+            result = PS1_MMCE_FS_RESULT_INVALID; /* a playlist without images */
+        }
     }
     if (result == PS1_MMCE_FS_RESULT_OK) {
         fs_publish_handle(slot, -1, FS_HANDLE_DISC, physical, 0U);
@@ -466,6 +499,7 @@ static ps1_mmce_fs_result_t fs_prepare_view(fs_handle_t* view, uint8_t access, c
     uint32_t offset = 0U, size = 0U;
     if (sect) {
         ps1_mmce_fs_disc_sectors(&view->base, &view->size);
+        view->sectors = true;
     } else if (access == 1U) {
         view->base = (sd_filesize64(view->fd) + 4095U) & ~(uint64_t)4095U;
         view->size = 0U;
@@ -528,6 +562,70 @@ static void fs_open_blob(void) {
             fs_invalidate_handle(view);
         } else {
             fs_invalidate_handle(view);
+        }
+    }
+    fs_op_data.result = result;
+}
+
+/* CHANGE_DISC: the image's overlay and the views (their files are closed)
+   for image number; on an error nothing is mounted. */
+static ps1_mmce_fs_result_t fs_change_to(const char* path, unsigned number) {
+    static const char none[4] = {0};
+    ps1_mmce_fs_result_t result = fs_mount_number(path, number);
+    if (result == PS1_MMCE_FS_RESULT_OK && memcmp(fs_disc_overlay[number - 1U].tag, none, 4) != 0) {
+        result = ps1_mmce_fs_disc_set_overlay(fs_disc_overlay[number - 1U].tag, fs_disc_overlay[number - 1U].guard);
+    }
+    for (uint8_t i = 0U; result == PS1_MMCE_FS_RESULT_OK && i < PS1_MMCE_FS_MAX_VIEWS; ++i) {
+        if (fs_views[i].used) {
+            char tag[4];
+            memcpy(tag, fs_views[i].tag, 4);
+            result = fs_prepare_view(&fs_views[i], 0U, tag);
+            if (result == PS1_MMCE_FS_RESULT_NOT_FOUND) {
+                result = PS1_MMCE_FS_RESULT_OK; /* this image has no such blob: an empty view */
+            }
+        }
+    }
+    return result;
+}
+
+static void fs_close_view_files(void) {
+    for (uint8_t i = 0U; i < PS1_MMCE_FS_MAX_VIEWS; ++i) {
+        if (fs_views[i].used && fs_views[i].fd >= 0) {
+            sd_close(fs_views[i].fd);
+            fs_views[i].fd = -1;
+        }
+    }
+}
+
+/* CHANGE_DISC: handle = disc handle, flags = image number, 0: the next one,
+   after the last one the first. If that fails, the old one is mounted again. */
+static void fs_change_disc(void) {
+    const fs_handle_t* disc = fs_find_delivered_handle(fs_op_data.handle, FS_HANDLE_DISC);
+    const unsigned was = fs_disc_number;
+    unsigned number = fs_op_data.flags != 0U ? fs_op_data.flags : was + 1U;
+    fs_ra_drop();
+    fs_disc_stream_started = false;
+    fs_close_undelivered_handles();
+    fs_op_data.result = PS1_MMCE_FS_RESULT_BAD_HANDLE;
+    if (disc == NULL) {
+        return;
+    }
+    for (uint8_t i = 0U; i < PS1_MMCE_FS_MAX_VIEWS; ++i) {
+        if (fs_views[i].used && fs_views[i].access != 0U) {
+            fs_op_data.result = PS1_MMCE_FS_RESULT_ACCESS; /* an uncommitted blob */
+            return;
+        }
+    }
+    fs_close_view_files();
+    ps1_mmce_fs_result_t result = fs_change_to(disc->path, number);
+    if (result == PS1_MMCE_FS_RESULT_RANGE && fs_op_data.flags == 0U) {
+        result = fs_change_to(disc->path, 1U);
+    }
+    if (result != PS1_MMCE_FS_RESULT_OK) {
+        fs_close_view_files();
+        if (fs_change_to(disc->path, was) != PS1_MMCE_FS_RESULT_OK) {
+            fs_close_view_files();
+            ps1_mmce_fs_disc_unmount(); /* never the wrong one, nor one without its overlay */
         }
     }
     fs_op_data.result = result;
@@ -596,6 +694,22 @@ static bool fs_fill_sector_ring(void) {
     return complete;
 }
 
+/* SET_DISC_OVERLAY: handle = disc handle, path[0][0..3] = tag, length = guard. */
+static void fs_set_overlay(void) {
+    char tag[4];
+    memcpy(tag, (const char*)fs_op_data.path[0], 4);
+    fs_ra_drop(); /* a SECT view read ahead without it */
+    fs_op_data.result = PS1_MMCE_FS_RESULT_BAD_HANDLE;
+    if (fs_find_delivered_handle(fs_op_data.handle, FS_HANDLE_DISC) != NULL) {
+        fs_op_data.result = ps1_mmce_fs_disc_set_overlay(tag, fs_op_data.length);
+        if (fs_op_data.result != PS1_MMCE_FS_RESULT_OK) {
+            memset(tag, 0, sizeof(tag));
+        }
+        memcpy(fs_disc_overlay[fs_disc_number - 1U].tag, tag, 4);
+        fs_disc_overlay[fs_disc_number - 1U].guard = fs_op_data.length;
+    }
+}
+
 bool ps1_mmce_fs_is_disc_handle(uint8_t handle) {
     return fs_find_delivered_handle(handle, FS_HANDLE_DISC) != NULL;
 }
@@ -604,7 +718,7 @@ bool ps1_mmce_fs_is_disc_handle(uint8_t handle) {
    is absolute; these translate and bound it. */
 static uint64_t fs_io_tell(fs_handle_t* handle) {
     uint64_t at = sd_tell64(handle->fd);
-    return handle->view ? (at > handle->base ? at - handle->base : 0U) : at;
+    return handle->view ? (at > handle->base ? at - handle->base : 0U) + handle->window : at;
 }
 
 static uint64_t fs_io_size(fs_handle_t* handle) {
@@ -637,6 +751,11 @@ static int fs_io_seek(fs_handle_t* handle, uint64_t target) {
     if (!handle->view) {
         return sd_seek64(handle->fd, (int64_t)target, SEEK_SET);
     }
+    handle->window = handle->sectors ? ps1_mmce_fs_disc_window() : 0U;
+    if (target < handle->window) {
+        handle->window = 0U;
+    }
+    target -= handle->window;
     uint64_t absolute = handle->base + target;
     if (handle->access == 1U) {
         if (absolute > UINT32_MAX || !fs_io_extend(handle, absolute)) {
@@ -649,9 +768,10 @@ static int fs_io_seek(fs_handle_t* handle, uint64_t target) {
 }
 
 static int fs_io_read(fs_handle_t* handle, void* buffer, uint32_t count) {
+    uint64_t at = 0U;
     if (handle->view) {
-        uint64_t at = fs_io_tell(handle);
-        uint64_t left = at < handle->size ? handle->size - at : 0U;
+        at = fs_io_tell(handle);
+        uint64_t left = at - handle->window < handle->size ? handle->size - (at - handle->window) : 0U;
         if (count > left) {
             count = (uint32_t)left;
         }
@@ -659,7 +779,16 @@ static int fs_io_read(fs_handle_t* handle, void* buffer, uint32_t count) {
             return 0;
         }
     }
-    return sd_read(handle->fd, buffer, count);
+    int got = sd_read(handle->fd, buffer, count);
+    if (got > 0 && handle->sectors) {
+        ps1_mmce_fs_result_t result;
+        uint32_t usable = ps1_mmce_fs_disc_overlay_apply((uint32_t)at, buffer, (uint32_t)got, &result);
+        if (result != PS1_MMCE_FS_RESULT_OK) {
+            /* What comes before a guarded sector is delivered. */
+            got = fs_io_seek(handle, at + usable) == 0 && usable != 0U ? (int)usable : -1;
+        }
+    }
+    return got;
 }
 
 static int fs_io_write(fs_handle_t* handle, const void* buffer, uint32_t count, uint32_t* written) {
@@ -1122,6 +1251,8 @@ static bool fs_execute_operation(uint32_t operation) {
         case PS1_MMCE_FS_OP_READ_AT: fs_read_at_reposition(); break;
         case PS1_MMCE_FS_OP_OPEN_BLOB: fs_open_blob(); break;
         case PS1_MMCE_FS_OP_CLOSE_ALL: fs_close_all(); break;
+        case PS1_MMCE_FS_OP_SET_OVERLAY: fs_set_overlay(); break;
+        case PS1_MMCE_FS_OP_CHANGE_DISC: fs_change_disc(); break;
         default: complete = false; break;
     }
     return complete;
@@ -1137,8 +1268,12 @@ void ps1_mmce_fs_run(void) {
         if (fs_execute_operation(operation)) {
             atomic_store_explicit(&fs_operation, PS1_MMCE_FS_OP_NONE, memory_order_release);
         }
-    } else if (fs_ra.handle != 0U || __atomic_load_n(&fs_ra.kill, __ATOMIC_SEQ_CST)) {
-        fs_ra_task();
+    } else {
+        if (fs_ra.handle != 0U || __atomic_load_n(&fs_ra.kill, __ATOMIC_SEQ_CST)) {
+            fs_ra_task();
+        }
+        /* Sectors for READ_SECTORS_BURST: until all are there or Core 1 wants something. */
+        while (ps1_mmce_fs_idle() && !__atomic_load_n(&fs_abort_request, __ATOMIC_ACQUIRE) && ps1_mmce_fs_disc_burst_task()) {}
     }
 }
 

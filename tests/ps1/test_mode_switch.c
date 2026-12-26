@@ -116,7 +116,7 @@ int main(void) {
         ps1_card_backend_pio.init();
         ps1_card_backend_pio.reset();
         ps1_card_backend_pio.startup();
-        assert(claimed == 15 && programs == 4 && irq_enabled);
+        assert(claimed == 15 && programs == 6 && irq_enabled);
         assert(gpio_events == (GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL));
 
         mode = MODE_PS2;

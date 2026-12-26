@@ -66,6 +66,8 @@ typedef enum {
     /* Blob view of the mounted image (ps1-mmce/doc/ps1-mmce-image.md). */
     PS1_MMCE_FS_OP_OPEN_BLOB = 0x12,
     PS1_MMCE_FS_OP_CLOSE_ALL = 0x13,
+    PS1_MMCE_FS_OP_SET_OVERLAY = 0x14,
+    PS1_MMCE_FS_OP_CHANGE_DISC = 0x15,
 } ps1_mmce_fs_operation_t;
 
 /* READ_AT read-ahead ring. One file range [start, end) of one public handle,

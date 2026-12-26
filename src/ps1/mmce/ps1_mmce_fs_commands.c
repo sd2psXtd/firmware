@@ -8,6 +8,7 @@
 
 #include "pico.h"
 #include "pico/critical_section.h"
+#include "pico/time.h"
 #include "ps1/card_emu/ps1_memory_card.h"
 #include "ps1_mmce_fs.h"
 #include "ps1_mmce_fs_disc.h"
@@ -23,6 +24,7 @@
 
 #define MMCE_FS_STREAM_BLOCK_READY 0x01U
 #define MMCE_FS_STREAM_COMPLETE    0x02U
+#define MMCE_FS_STREAM_ZEROS       0xACU /* bursts only; far from the others */
 #define MMCE_FS_STATUS_BUSY        0xF0U
 #define MMCE_FS_READ_LOOKAHEAD_US   1000U
 #define MMCE_FS_CAPABILITIES_SIZE   16U
@@ -430,6 +432,48 @@ static void __time_critical_func(fs_cmd_close)(ps1_mmce_fs_command_t command, fs
     }
 }
 
+static void __time_critical_func(fs_cmd_set_overlay)(fs_command_phase_t phase) {
+    if (phase == FS_PHASE_PARAMETERS) {
+        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
+        if (op_data == NULL) {
+            fs_send_result_frame(PS1_MMCE_FS_RESULT_INTERNAL);
+            return;
+        }
+        respondOrNextCmd(0x00);
+        receiveOrNextCmd(&op_data->handle);
+        for (unsigned index = 0U; index < 4U; ++index) {
+            uint8_t byte = 0U;
+            respondOrNextCmd(0x00);
+            receiveOrNextCmd(&byte);
+            op_data->path[0][index] = (char)byte;
+        }
+        if (fs_receive_u32(&op_data->length) && ps1_card_active) {
+            fs_start_operation(PS1_MMCE_FS_CMD_SET_DISC_OVERLAY, FS_STAGE_RESULT, PS1_MMCE_FS_OP_SET_OVERLAY);
+        }
+    } else if (phase == FS_PHASE_POLL) {
+        fs_poll_status_result();
+    }
+}
+
+static void __time_critical_func(fs_cmd_change_disc)(fs_command_phase_t phase) {
+    if (phase == FS_PHASE_PARAMETERS) {
+        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
+        if (op_data == NULL) {
+            fs_send_result_frame(PS1_MMCE_FS_RESULT_INTERNAL);
+            return;
+        }
+        respondOrNextCmd(0x00);
+        receiveOrNextCmd(&op_data->handle);
+        respondOrNextCmd(0x00);
+        receiveOrNextCmd(&op_data->flags);
+        if (ps1_card_active) {
+            fs_start_operation(PS1_MMCE_FS_CMD_CHANGE_DISC, FS_STAGE_RESULT, PS1_MMCE_FS_OP_CHANGE_DISC);
+        }
+    } else if (phase == FS_PHASE_POLL) {
+        fs_poll_status_result();
+    }
+}
+
 static void __time_critical_func(fs_send_read_footer)(void) {
     uint32_t count = fs_session.bytes_transferred;
     ps1_mmce_fs_result_t result = fs_session.read_result;
@@ -785,6 +829,138 @@ static void __time_critical_func(fs_cmd_read_sectors)(fs_command_phase_t phase) 
     } else {
         fs_cmd_read(phase);
     }
+}
+
+/* ---- READ_SECTORS_BURST (doc/ps1-mmce-burst.md) ----
+ * handle, LBA:u32, count:u16, clock:u4 format:u4, piece:u16, skip:u8
+ * READ_NEXT_BURST: ahead:u4 skip:u4 (the last request again, that many sectors
+ * further)
+ *
+ * Complete in itself: no session, no POLL. BUSY, a bad checksum and an
+ * interrupted transfer are all answered by the client with another request for
+ * what it still needs; Core 0 keeps those sectors ready. */
+#define MMCE_FS_BURST_FIRST_US 200U /* the client can do something else meanwhile */
+/* Two readers that ask in turn for different things would load over each other's sectors for ever.
+   So a request waits for its sectors if another one is still unanswered, or came in between. */
+#define MMCE_FS_BURST_TURN_US  4000U
+static uint32_t fs_burst_unanswered; /* what was answered BUSY and not asked for again, 0: nothing */
+static uint8_t fs_burst_others;      /* other requests served since */
+static struct {
+    uint32_t lba;
+    uint16_t count, piece;
+    uint8_t handle, format;
+} fs_burst_asked; /* the last request */
+
+/* All pieces of one sector from `skip` on. False: the selection ended. zeros:
+   from this piece on nothing but zero bytes, 255: send them all the same. */
+static bool __time_critical_func(fs_send_burst_sector)(const uint8_t* frame, uint16_t size, uint16_t piece, uint8_t skip,
+                                                       uint8_t clock, uint8_t zeros, uint32_t* sent) {
+    ps1_memory_card_backend_t* backend = ps1_card_backend_get();
+    const uint32_t zeros_end = (uint32_t)ps1_mmce_fs_disc_burst_zeros_end(size, piece) * piece;
+    for (uint32_t at = (uint32_t)skip * piece; at < size; at += piece) {
+        uint32_t length = size - at < piece ? size - at : piece;
+        uint8_t _;
+        if (!ps1_card_active) {
+            return false;
+        }
+        /* Never the first answer: the sums of a piece before it tell the client whose zeros these are. */
+        if (at >= (uint32_t)zeros * piece && at < zeros_end && *sent != 0U) {
+            backend->respond(MMCE_FS_STREAM_ZEROS);
+            if (backend->recv_mc(&_) != PS1_RECEIVE_OK) {
+                return false;
+            }
+            *sent += zeros_end - at;
+            at = zeros_end - piece;
+            continue;
+        }
+        backend->respond(MMCE_FS_STREAM_BLOCK_READY);
+        if (backend->recv_mc(&_) != PS1_RECEIVE_OK || !ps1_card_active ||
+            !backend->burst_arm(frame + (at / piece) * (piece + 8U), length + 8U, clock) || !backend->burst_wait()) {
+            return false;
+        }
+        *sent += length;
+    }
+    return true;
+}
+
+static void __time_critical_func(fs_cmd_read_sectors_burst)(bool next) {
+    uint8_t skip = 0U;
+    uint32_t sent = 0U;
+    if (!next) {
+        respondOrNextCmd(0x00);
+        receiveOrNextCmd(&fs_burst_asked.handle);
+        if (!fs_receive_u32(&fs_burst_asked.lba) || !fs_receive_u16(&fs_burst_asked.count)) {
+            return;
+        }
+        respondOrNextCmd(0x00);
+        receiveOrNextCmd(&fs_burst_asked.format);
+        if (!fs_receive_u16(&fs_burst_asked.piece)) {
+            return;
+        }
+    }
+    respondOrNextCmd(0x00);
+    receiveOrNextCmd(&skip);
+    if (next) {
+        fs_burst_asked.lba += skip >> 4;
+        skip &= 15U;
+    }
+    uint32_t lba = fs_burst_asked.lba;
+    uint16_t count = fs_burst_asked.count, piece = fs_burst_asked.piece;
+    uint8_t handle = fs_burst_asked.handle, format = fs_burst_asked.format;
+
+    uint8_t clock = format >> 4;
+    bool send_zeros = !(format & PS1_MMCE_FS_BURST_ZEROS);
+    format &= 15U & ~PS1_MMCE_FS_BURST_ZEROS;
+    uint16_t size = ps1_mmce_fs_disc_format_size(format);
+    ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
+    if (clock != 0U && clock != PS1_BURST_SLOW && clock < (PS1_BURST_SLOW | PS1_BURST_FALLING)) {
+        size = 0U;
+    }
+    if (size == 0U || (piece & 3U) != 0U || piece < PS1_MMCE_FS_DISC_BURST_MIN) {
+        result = PS1_MMCE_FS_RESULT_INVALID;
+    } else if (count == 0U || lba > UINT32_MAX - count || (uint32_t)skip * piece >= size) {
+        result = PS1_MMCE_FS_RESULT_RANGE;
+    } else if (!ps1_mmce_fs_is_ready()) {
+        fs_respond_busy();   /* another operation runs, handles may change */
+        return;
+    } else if (!ps1_mmce_fs_is_disc_handle(handle)) {
+        result = PS1_MMCE_FS_RESULT_BAD_HANDLE;
+    }
+    if (result == PS1_MMCE_FS_RESULT_OK) {
+        ps1_mmce_fs_disc_burst_request(handle, lba, format, piece);
+    }
+    uint32_t asked = ~(lba ^ (uint32_t)format << 28 ^ (uint32_t)piece << 16);
+    bool in_turn = fs_burst_unanswered != 0U && (fs_burst_unanswered != asked || fs_burst_others != 0U);
+    uint32_t patience = in_turn ? MMCE_FS_BURST_TURN_US : MMCE_FS_BURST_FIRST_US;
+    for (; count != 0U && result == PS1_MMCE_FS_RESULT_OK; --count, ++lba) {
+        const uint8_t* frame = NULL;
+        uint8_t zeros = 255U;
+        ps1_mmce_fs_disc_burst_state_t state;
+        ps1_mmce_fs_disc_burst_advance(lba);
+        uint64_t deadline = time_us_64() + patience;
+        do {
+            state = ps1_mmce_fs_disc_burst_frame(lba, &frame, &zeros, &result);
+        } while (state == PS1_MMCE_FS_DISC_BURST_LOADING && ps1_card_active && time_us_64() < deadline);
+        if (sent == 0U) {
+            if (state == PS1_MMCE_FS_DISC_BURST_LOADING) {
+                fs_burst_unanswered = asked;
+                fs_burst_others = 0U;
+            } else if (fs_burst_unanswered == asked || ++fs_burst_others >= 2U) {
+                fs_burst_unanswered = 0U; /* a reader that gave up does not count for long */
+            }
+        }
+        if (state == PS1_MMCE_FS_DISC_BURST_LOADING) {
+            fs_respond_busy();
+            return;
+        }
+        if (state == PS1_MMCE_FS_DISC_BURST_READY &&
+            !fs_send_burst_sector(frame, size, piece, skip, clock, send_zeros ? 255U : zeros, &sent)) {
+            return;
+        }
+        skip = 0U;
+        patience = MMCE_FS_READ_LOOKAHEAD_US;
+    }
+    fs_send_stream_footer(result, sent);
 }
 
 /* GET_TOC: answered from the mounted map in this selection (no stage). */
@@ -1185,6 +1361,10 @@ static inline __attribute__((always_inline)) void __time_critical_func(fs_dispat
         case PS1_MMCE_FS_CMD_OPEN_DISC_BLOB: fs_cmd_open(command, phase); break;
         case PS1_MMCE_FS_CMD_GET_SUBQ_AT: fs_cmd_get_subq_at(); break;
         case PS1_MMCE_FS_CMD_READ_AT: fs_cmd_read_at(phase); break;
+        case PS1_MMCE_FS_CMD_READ_SECTORS_BURST:
+        case PS1_MMCE_FS_CMD_READ_NEXT_BURST: fs_cmd_read_sectors_burst(command == PS1_MMCE_FS_CMD_READ_NEXT_BURST); break;
+        case PS1_MMCE_FS_CMD_SET_DISC_OVERLAY: fs_cmd_set_overlay(phase); break;
+        case PS1_MMCE_FS_CMD_CHANGE_DISC: fs_cmd_change_disc(phase); break;
         default:
             fs_session_clear();
             fs_send_result_frame(PS1_MMCE_FS_RESULT_INTERNAL);
@@ -1224,7 +1404,9 @@ void __time_critical_func(ps1_mmce_fs_command)(void) {
         }
     } else {
         fs_abort_issued = false;
-        if (subcommand > PS1_MMCE_FS_CMD_GET_SUBQ_AT) {
+        if (subcommand > PS1_MMCE_FS_CMD_CHANGE_DISC ||
+            ((subcommand == PS1_MMCE_FS_CMD_READ_SECTORS_BURST || subcommand == PS1_MMCE_FS_CMD_READ_NEXT_BURST) &&
+             ps1_card_backend_get()->burst_arm == NULL)) {
             /* Invalid command */
             ps1_mmce_fs_commands_abort();
             respondOrNextCmd(0xFF);
