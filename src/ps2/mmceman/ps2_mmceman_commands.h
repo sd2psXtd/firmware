@@ -39,6 +39,7 @@
 #define MMCEMAN_MODE_NEXT 0x1
 #define MMCEMAN_MODE_PREV 0x2
 
+void ps2_mmceman_abort_transfer(void);
 extern void ps2_mmceman_cmd_ping(void);
 extern void ps2_mmceman_cmd_get_status(void);
 extern void ps2_mmceman_cmd_get_card(void);

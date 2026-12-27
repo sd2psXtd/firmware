@@ -16,6 +16,8 @@ Alternatively, place a generated `splash.bin` in the root of the SD card. On sta
 
 The flashed splash screen is maintained after a firmware update, so you probably only need to upload it once.
 
+To go back to the built-in splash screen, select **Display → Reset Splash** in the device menu (see [Display and menus](gui.md#display)).
+
 *Note: When combining the splash screen with a firmware UF2 (such as for mass production or flashing multiple sd2psXtd with the same splash and firmware combination), it's strongly recommended to flash the combined image with `picotool`, since uploading using the usual firmware update procedure often does not work. To do so, please install `picotool` and run:*
 
 ```sh

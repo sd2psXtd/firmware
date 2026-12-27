@@ -34,8 +34,11 @@
 #define PAGE_CACHE_SIZE ( WRITE_CACHE + ERASE_CACHE + READ_CACHE )
 #define MAX_READ_AHEAD  1
 
+#ifdef LINKER_CARD_CACHE
+_Static_assert(PAGE_CACHE_SIZE * PS2_PAGE_SIZE <= 24 * 1024, "page cache overlaps PS2 code");
+#endif
 #if WITH_PSRAM
-uint8_t cache[PAGE_CACHE_SIZE * PS2_PAGE_SIZE];
+_Alignas(8) uint8_t cache[PAGE_CACHE_SIZE * PS2_PAGE_SIZE];
 _Static_assert(sizeof(cache) >= BIGMEM_CACHE_MIN_BYTES, "shared cache too small");
 #endif
 

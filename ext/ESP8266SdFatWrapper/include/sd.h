@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define SD_BLOCK_SIZE 512
@@ -65,7 +66,9 @@ typedef struct sd_cid_t {
     /** checksum */
 } sd_cid_t;
 
-void sd_init(void);
+void sd_init(bool required);
+/* True when the filesystem is mounted and available to firmware. */
+bool sd_is_initialized(void);
 bool sd_unmount(void);
 bool sd_remount(void);
 bool sd_sync_device(void);
@@ -78,6 +81,9 @@ void sd_flush(int fd);
 int sd_read(int fd, void *buf, size_t count);
 int sd_write(int fd, void *buf, size_t count);
 int sd_write_isolated(int fd, void *buf);
+/* Checked storage path: one write, accepted prefix from position progress.
+ * Nonzero return denotes failure; accepted bytes can still be nonzero. */
+int sd_write_once(int fd, const void *buf, uint32_t count, uint32_t *written);
 int sd_seek(int fd, int32_t offset, int whence);
 uint32_t sd_tell(int fd);
 int sd_getStat(int fd, sd_file_stat_t* const sd_stat);
@@ -100,4 +106,8 @@ uint64_t sd_filesize64(int fd);
 int sd_seek64(int fd, int64_t offset, int whence);
 uint64_t sd_tell64(int fd);
 
+/* Returns a zeroed CID when no mounted card can supply it. */
 sd_cid_t sd_get_CID(void);
+/* The card's raw 16-byte CID register; also works with the filesystem
+ * unmounted. False if the card does not answer. */
+bool sd_get_raw_cid(uint8_t out[16]);

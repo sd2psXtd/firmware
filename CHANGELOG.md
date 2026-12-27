@@ -1,5 +1,48 @@
 # Changelog
 
+## 2.0.0-rc3 - 2026-12-17
+
+### Fixes
+
+- Release PS1 and PS2 PIO resources when switching to MX4SIO. Keep ACK and DAT safe during PS2 startup and discard stale replies after deselection.
+- Recover interrupted settings saves from a journal on the affected microSD card so a replacement card keeps its own settings.
+- Cancel failed and interrupted PS2 MMCE reads so they no longer block card switching. Drain pending filesystem operations on shutdown.
+- Wait for the MX4SIO exit acknowledgement before switching modes, with a timeout if the console stops clocking.
+- Block USB reset requests while Mass or MX4SIO owns the card. Delay Mass storage access until handover completes and restart CDC transfers after the host clears an endpoint halt.
+
+## 2.0.0-rc2 - 2026-12-16
+
+### Fixes
+
+- DevLink cancels stale commands on disconnect, retains only TTY output for replay and reports a stalled console after two seconds without a valid exchange.
+
+## 2.0.0-rc1 - 2026-12-16
+
+### Features
+
+- Redesigned the OLED GUI with new icons and DMA display refresh. Added Auto Dim, a configurable tap action on the main screen and a menu option to reset the boot splash.
+- Added the PS1 MMCE GET_CARD_NAME command.
+- Added the experimental DevLink Mode, a PS1/PS2 development bridge on a second USB serial port. Select it with **USB Mode → DevLink** or `set mode devlink [ps1|ps2]`. It runs on the bus of the saved Boot Mode. DevLink is included in the SD2PSX firmware only.
+- Added experimental, read/write MX4SIO mode to expose the physical SD card to a PS2, ported from FlipperMCE's SDGecko Mode. All release builds include it. Select it from **Boot Mode** or with `set mode mx4sio`. The selection is saved across reboots. Physical PS2 validation is pending. Back up the card first. A failed final write may appear successful to the PS2 driver.
+- Added the `set mode normal` serial command to leave PS3, DevLink, or MX4SIO mode.
+- Added CMake presets for all firmware variants.
+
+### Fixes
+
+- Fixed unnecessary PS1 and PS2 card reloads when a channel button leaves the selected channel unchanged.
+- Retry failed settings saves after a reboot, including short writes and errors closing the file. An incomplete file no longer overrides the saved settings.
+- Settings changed while no SD card is mounted are now kept and written to `settings.ini` when the card mounts, instead of being overwritten by the file. This also holds across a power cycle before the card mounts.
+- SD mounting is retried on mode changes.
+- Fixed USB mass storage disconnecting on macOS after a USB port reset. Raw SD accesses in mass storage mode no longer wait forever for a busy card.
+- Fixed PS2 MMCE files opened for appending being written at the start of the file.
+- Fixed PS2 MMCE reads sending stale data after a previous read ended early, e.g. at the end of a file. This corrupted sequential sector reads and VMC accesses through mmcedrv, and could hang the card.
+- Writes to files opened read-only are now refused before they reach the SD card.
+
+### Changed behavior
+
+- Reduced SRAM usage by sharing buffers between mutually exclusive modes. On boards without PSRAM, the firmware restores PS2 and MX4SIO code from flash when leaving PS1 card emulation.
+- `settings.ini` stores the USB mode as `USBMode=Normal|PS3|DevLink` instead of `MCA=ON|OFF`. `MCA=ON` is still read as `USBMode=PS3`. Firmware 1.5.x does not read `USBMode`; after a downgrade, select PS3 mode again if needed.
+
 ## 1.5.2 - 2026-11-25
 
 ### Fixes

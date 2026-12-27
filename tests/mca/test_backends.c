@@ -1,6 +1,6 @@
 #include "mca_bridge.h"
 #include "mca_protocol.h"
-#include "ps1_card_backend_mca.h"
+#include "ps1/card_emu/ps1_card_backend_mca.h"
 #include "ps2_card_backend_mca.h"
 #include "settings.h"
 #include <assert.h>
@@ -8,7 +8,8 @@
 
 mca_bridge_t mca_bridge;
 volatile bool ps1_card_active, ps2_card_active;
-volatile int ps1_mc_reset, ps1_mc_exit_request, ps2_mc_exit_request;
+volatile int ps1_mc_reset, ps2_mc_exit_request;
+atomic_bool ps1_mc_exit_request;
 volatile uint8_t mmceman_mcman_retry_counter;
 volatile bool mmceman_tx_queued;
 volatile uint8_t mmceman_tx_byte;

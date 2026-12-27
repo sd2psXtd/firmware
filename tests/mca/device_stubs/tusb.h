@@ -9,7 +9,10 @@ bool tusb_init(void);
 bool tud_inited(void);
 bool tud_disconnect(void);
 bool tud_deinit(uint8_t rhport);
+uint32_t tud_cdc_n_read(uint8_t instance, void *buffer, uint32_t size);
+uint32_t tud_cdc_n_write_flush(uint8_t instance);
 
+#define TUSB_DIR_IN_MASK 0x80
 #define TUSB_CLASS_VENDOR_SPECIFIC 0xff
 #define TUSB_DESC_ENDPOINT 5
 #define TUSB_REQ_RCPT_DEVICE 0

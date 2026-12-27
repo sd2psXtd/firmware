@@ -1,0 +1,57 @@
+; The clock and ACK sequences follow the firmware's PS1 and PS2 PIO backends.
+.define PIN_SEL ${PIN_PSX_SEL}
+.define PIN_CLK ${PIN_PSX_CLK}
+
+.program dl_cmd
+    wait 0 gpio PIN_SEL
+.wrap_target
+    wait 0 gpio PIN_CLK
+    wait 1 gpio PIN_CLK
+    in pins, 1
+.wrap
+
+.program dl_dat_ps1
+    set pindirs, 0
+    wait 0 gpio PIN_SEL
+.wrap_target
+    pull block
+    wait 1 gpio PIN_CLK
+    set x, 7
+    irq 4
+ps1_bit:
+    wait 1 gpio PIN_CLK
+    wait 0 gpio PIN_CLK
+    out pindirs, 1
+    jmp x-- ps1_bit
+.wrap
+
+; One request (irq 4, raised by dl_dat_ps1 when it takes the next byte) = one
+; /ACK pulse. At DL_ACK_CLKDIV (0.1 us per cycle) /ACK falls 0.5 us after the
+; request and stays low for 2.4 us: the fast ACK of PS1 MMCE clients. Nothing
+; addressed by the BIOS answers 0x8D, so DevLink always uses it.
+.program dl_ack_ps1
+    set pindirs, 0
+.wrap_target
+    wait 1 irq 4 [4]
+    set pindirs, 1 [23]
+    set pindirs, 0
+.wrap
+
+.program dl_dat_ps2
+    wait 0 gpio PIN_SEL
+.wrap_target
+    pull block
+ps2_byte:
+    set pins, 0
+    set x, 6
+    out pins, 1
+    wait 0 gpio PIN_CLK
+ps2_bit:
+    wait 1 gpio PIN_CLK
+    out pins, 1
+    wait 0 gpio PIN_CLK
+    jmp x-- ps2_bit
+    set pins, 1
+    wait 1 gpio PIN_CLK
+    jmp !osre ps2_byte
+.wrap

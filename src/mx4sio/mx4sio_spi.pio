@@ -1,0 +1,121 @@
+; MX4SIO: SD card in SPI mode on the PS2 memory card port, as wired by an
+; MX4SIO adapter in memory card slot 2. Ported from FlipperMCE SDGecko Mode
+; (src/gc/sdgecko/sdgecko_spi.pio), which serves the same card on GameCube EXI.
+;
+; What the PS2 bus changes (see the PS2SDK mx4sio_bd driver):
+;  - SIO2 idles CLK high and samples on the rising edge (SPI mode 3).
+;  - /ATT (SEL) is the SD card's CS. It can go high between bytes inside
+;    a command or data block. Keep the shifters and FIFO state across gaps.
+;    sdg_gate releases DAT while deselected.
+;  - The data response is polled in separate transfers (up to 10), so Core 1
+;    sends it from software. FlipperMCE's PIO write receiver, needed for the
+;    GameCube host that reads it right after the CRC, is not used here.
+;
+; Pins are injected by CMake (see misc/variants.cmake).
+.define PUBLIC PIN_PSX_SEL ${PIN_PSX_SEL}
+.define PUBLIC PIN_PSX_CLK ${PIN_PSX_CLK}
+.define PUBLIC PIN_PSX_CMD ${PIN_PSX_CMD}
+.define PUBLIC PIN_PSX_DAT ${PIN_PSX_DAT}
+
+; MOSI reader: qualify the falling edge with SEL, then sample CMD on the
+; rising edge. Allow the last bit to finish if SEL rises close to that edge.
+.program sdg_reader
+    wait 1 gpio PIN_PSX_SEL     ; ignore a transfer already under way at startup
+.wrap_target
+next_edge:
+    wait 0 gpio PIN_PSX_CLK
+    jmp pin ignore_clock
+    wait 1 gpio PIN_PSX_CLK
+    in pins, 1
+.wrap
+ignore_clock:
+    wait 1 gpio PIN_PSX_CLK
+    jmp next_edge
+
+; DAT output enable: driven only while the card is selected.
+.program sdg_gate
+    wait 1 gpio PIN_PSX_SEL
+.wrap_target
+    wait 0 gpio PIN_PSX_SEL
+    set pindirs, 1
+    wait 1 gpio PIN_PSX_SEL
+    set pindirs, 0
+.wrap
+
+; MISO writer, the byte loop of FlipperMCE's sdg_writer. Qualify the first
+; falling edge with SEL. Clocks while deselected leave the queued bytes intact.
+;
+; MSB first. Every bit, including the next byte's bit 7, is driven by the
+; instruction right after its rising edge, so the host has nearly a full
+; clock period of setup time. The next byte is pulled while the clock is low
+; after bit 0 (one byte look-ahead).
+; X holds the fill byte: with an empty TX FIFO "pull noblock" loads X, so the
+; bus idles at 0xFF (X = ~0) or reads busy (X = 0) without CPU involvement.
+.program sdg_writer
+    wait 1 gpio PIN_PSX_SEL
+.wrap_target
+    set y, 6
+boundary:
+    wait 0 gpio PIN_PSX_CLK     ; 1st falling edge of the next byte
+    jmp pin ignore_clock
+bit_edge:
+    wait 1 gpio PIN_PSX_CLK     ; 1st..7th rising edge (1st: host sampled bit 7)
+    out pins, 1                 ; bits 6..0
+    wait 0 gpio PIN_PSX_CLK
+    jmp y-- bit_edge
+    pull noblock                ; bit 0 is out: next byte, or the fill from X
+    wait 1 gpio PIN_PSX_CLK     ; 8th rising edge
+    out pins, 1                 ; next byte's bit 7
+.wrap
+ignore_clock:
+    wait 1 gpio PIN_PSX_CLK
+    jmp boundary
+
+% c-sdk {
+
+static inline void sdg_reader_program_init(PIO pio, uint sm, uint offset) {
+    pio_sm_config c = sdg_reader_program_get_default_config(offset);
+
+    sm_config_set_in_pins(&c, PIN_PSX_CMD);
+    sm_config_set_jmp_pin(&c, PIN_PSX_SEL);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_PSX_CMD, 1, false);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_PSX_SEL, 1, false);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_PSX_CLK, 1, false);
+
+    /* shift ISR left, autopush every 8 bits: byte ends up in bits 7..0 */
+    sm_config_set_in_shift(&c, false, true, 8);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+
+    pio_sm_init(pio, sm, offset, &c);
+}
+
+static inline void sdg_gate_program_init(PIO pio, uint sm, uint offset) {
+    pio_sm_config c = sdg_gate_program_get_default_config(offset);
+    sm_config_set_set_pins(&c, PIN_PSX_DAT, 1);
+    pio_sm_init(pio, sm, offset, &c);
+}
+
+static inline void sdg_writer_program_init(PIO pio, uint sm, uint offset) {
+    pio_sm_config c = sdg_writer_program_get_default_config(offset);
+
+    sm_config_set_out_pins(&c, PIN_PSX_DAT, 1);
+    sm_config_set_jmp_pin(&c, PIN_PSX_SEL);
+
+    /* Level high; the direction belongs to sdg_gate */
+    pio_sm_set_pins_with_mask(pio, sm, 1u << PIN_PSX_DAT, 1u << PIN_PSX_DAT);
+    pio_sm_set_consecutive_pindirs(pio, sm, PIN_PSX_DAT, 1, false);
+    pio_gpio_init(pio, PIN_PSX_DAT);
+
+    /* shift OSR left (MSB first), no autopull: bytes are written as b << 24 */
+    sm_config_set_out_shift(&c, false, false, 32);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+
+    pio_sm_init(pio, sm, offset, &c);
+
+    /* X = 0xFFFFFFFF (idle fill), preload a fill byte and drive its bit 7 */
+    pio_sm_exec(pio, sm, pio_encode_mov_not(pio_x, pio_null));
+    pio_sm_exec(pio, sm, pio_encode_pull(false, false));
+    pio_sm_exec(pio, sm, pio_encode_out(pio_pins, 1));
+}
+
+%}

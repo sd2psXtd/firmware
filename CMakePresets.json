@@ -1,0 +1,132 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "firmware-base",
+      "hidden": true,
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "DEBUG_USB_UART": false
+      }
+    },
+    {
+      "name": "debug-uart",
+      "hidden": true,
+      "cacheVariables": {
+        "DEBUG_USB_UART": true,
+        "DEBUG_STARTUP_DELAY": "3"
+      }
+    },
+    {
+      "name": "SD2PSX",
+      "inherits": "firmware-base",
+      "cacheVariables": { "VARIANT": "SD2PSX" }
+    },
+    {
+      "name": "PMC+",
+      "inherits": "firmware-base",
+      "cacheVariables": { "VARIANT": "PMC+" }
+    },
+    {
+      "name": "PSXMemCard",
+      "inherits": "firmware-base",
+      "cacheVariables": { "VARIANT": "PSXMemCard" }
+    },
+    {
+      "name": "SD2PSXlite",
+      "inherits": "firmware-base",
+      "cacheVariables": { "VARIANT": "SD2PSXlite" }
+    },
+    {
+      "name": "PMCZero",
+      "inherits": "firmware-base",
+      "cacheVariables": { "VARIANT": "PMCZero" }
+    },
+    {
+      "name": "Other",
+      "inherits": "firmware-base",
+      "cacheVariables": { "VARIANT": "Other" }
+    },
+    {
+      "name": "SD2PSX-debug",
+      "inherits": ["debug-uart", "SD2PSX"]
+    },
+    {
+      "name": "PMC+-debug",
+      "inherits": ["debug-uart", "PMC+"]
+    },
+    {
+      "name": "PSXMemCard-debug",
+      "inherits": ["debug-uart", "PSXMemCard"]
+    },
+    {
+      "name": "SD2PSXlite-debug",
+      "inherits": ["debug-uart", "SD2PSXlite"]
+    },
+    {
+      "name": "PMCZero-debug",
+      "inherits": ["debug-uart", "PMCZero"]
+    },
+    {
+      "name": "Other-debug",
+      "inherits": ["debug-uart", "Other"]
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "SD2PSX",
+      "configurePreset": "SD2PSX"
+    },
+    {
+      "name": "PMC+",
+      "configurePreset": "PMC+"
+    },
+    {
+      "name": "PSXMemCard",
+      "configurePreset": "PSXMemCard"
+    },
+    {
+      "name": "SD2PSXlite",
+      "configurePreset": "SD2PSXlite"
+    },
+    {
+      "name": "PMCZero",
+      "configurePreset": "PMCZero"
+    },
+    {
+      "name": "Other",
+      "configurePreset": "Other"
+    },
+    {
+      "name": "SD2PSX-debug",
+      "configurePreset": "SD2PSX-debug"
+    },
+    {
+      "name": "PMC+-debug",
+      "configurePreset": "PMC+-debug"
+    },
+    {
+      "name": "PSXMemCard-debug",
+      "configurePreset": "PSXMemCard-debug"
+    },
+    {
+      "name": "SD2PSXlite-debug",
+      "configurePreset": "SD2PSXlite-debug"
+    },
+    {
+      "name": "PMCZero-debug",
+      "configurePreset": "PMCZero-debug"
+    },
+    {
+      "name": "Other-debug",
+      "configurePreset": "Other-debug"
+    }
+  ]
+}

@@ -13,6 +13,9 @@ void usb_session_init(void);
 void usb_session_prepare(void);
 /* Profile captured before enumeration, independent of later settings requests. */
 int usb_session_get_mode(void);
+/* Block host-requested reboots while a mode owns the SD card for raw I/O. */
+void usb_session_set_reset_blocked(bool blocked);
+bool usb_session_reset_allowed(void);
 void usb_session_start(void);
 /* Main-loop TinyUSB polling; a no-op while the Serial profile is serviced
  * in the background. */

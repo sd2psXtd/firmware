@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include "hardware/gpio.h"
 #include "hardware/timer.h"
-#include "ps1/ps1_mc_data_interface.h"
+#include "ps1/card_emu/ps1_mc_data_interface.h"
 #include "ps2/card_emu/ps2_mc_data_interface.h"
 #include "ps1/ps1_dirty.h"
 #include "ps2/mmceman/ps2_mmceman_fs.h"

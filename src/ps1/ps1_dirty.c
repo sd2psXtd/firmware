@@ -1,10 +1,10 @@
 #include "ps1_dirty.h"
 #include "ps1_cardman.h"
-#include "ps1_mc_data_interface.h"
+#include "ps1/card_emu/ps1_mc_data_interface.h"
 #include "sd.h"
 #include "debug.h"
 #ifdef WITH_PSRAM
-#include <psram/psram.h>
+#include <psram.h>
 #endif
 
 #include "bigmem.h"
@@ -38,6 +38,9 @@ static int unmarked_sectors_count = 0;
 } while (0);
 
 void ps1_dirty_init(void) {
+    /* PS2 uses this space as a heap, whose retired entries can be nonzero. */
+    memset(dirty_map, 0, sizeof(dirty_map));
+    num_dirty = 0;
     if (!ps1_dirty_spin_lock)
         ps1_dirty_spin_lock = spin_lock_init(spin_lock_claim_unused(1));
 }

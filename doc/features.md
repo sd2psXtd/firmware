@@ -45,6 +45,8 @@ Very helpful for PlayStation 2 models with simpler OSDSYS programs, that result 
 
 Support for card sizes between 1 and 128 MB has been added. Cards larger than 8 MB rely heavily on quick SD card access, so on older or lower-quality SD cards, these larger cards may become corrupt.
 
+The default size for new cards is set in **PS2 Settings → Size** on the device. Sizes above 8 MB are marked with `*` there, because they are larger than the official memory card specification.
+
 > [!NOTE]
 >  While the feature has been extensively tested, it is still recommended to use 8MB cards, as this is the official specification for memory cards.
 

@@ -1,18 +1,18 @@
 #include "ps1_cardman.h"
 
 #include <ctype.h>
-#include <ps1/ps1_memory_card.h>
+#include <ps1/card_emu/ps1_memory_card.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include "card_config.h"
 
-#include "ps1_mc_data_interface.h"
+#include "ps1/card_emu/ps1_mc_data_interface.h"
 #include "sd.h"
 #include "debug.h"
 #include "settings.h"
 #if WITH_PSRAM
-#include <psram/psram.h>
+#include <psram.h>
 #endif
 #include "ps1_empty_card.h"
 #include "util.h"
@@ -311,6 +311,7 @@ void ps1_cardman_close(void) {
 }
 
 void ps1_cardman_next_channel(void) {
+    int previous_chan = card_chan;
     uint8_t max_chan = card_config_get_max_channels(folder_name, (cardman_state == PS1_CM_STATE_BOOT) ? "BootCard" : folder_name);
     switch (cardman_state) {
         case PS1_CM_STATE_NAMED:
@@ -327,10 +328,11 @@ void ps1_cardman_next_channel(void) {
             break;
     }
 
-    needs_update = true;
+    needs_update |= (card_chan != previous_chan);
 }
 
 void ps1_cardman_prev_channel(void) {
+    int previous_chan = card_chan;
     uint8_t max_chan = card_config_get_max_channels(folder_name, (cardman_state == PS1_CM_STATE_BOOT) ? "BootCard" : folder_name);
 
     switch (cardman_state) {
@@ -347,7 +349,7 @@ void ps1_cardman_prev_channel(void) {
 #endif
             break;
     }
-    needs_update = true;
+    needs_update |= (card_chan != previous_chan);
 }
 
 void ps1_cardman_next_idx(void) {

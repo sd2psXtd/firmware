@@ -13,10 +13,14 @@ set(CMAKE_CXX_STANDARD 17)
 option(SD2PSX_WITH_PSRAM "Build SD2PSX with PSRAM support" ON)
 option(SD2PSX_WITH_GUI   "Build SD2PSX with GUI support" ON)
 option(SD2PSX_WITH_LED   "Build SD2PSX with LED support" OFF)
+option(SD2PSX_WITH_MX4SIO "Build experimental MX4SIO mode" ON)
 option(DEBUG_USB_UART "Activate UART over USB for debugging" OFF)
 
 # variants
 include(misc/variants.cmake)
+if (NOT DEFINED SD2PSX_WITH_DEVLINK)
+    set(SD2PSX_WITH_DEVLINK ${SD2PSX_WITH_DEVLINK_DEFAULT})
+endif()
 
 # set proper target name
 set(TARGET_NAME)
@@ -36,10 +40,8 @@ add_subdirectory(src/version)
 add_subdirectory(src/usb)
 add_subdirectory(src/ps2)
 add_subdirectory(src/ps1)
-if (SD2PSX_WITH_PSRAM)
-    add_subdirectory(src/psram)
-endif()
 add_subdirectory(ext/)
+add_subdirectory(src/gui)
 
 # SD2PSX Main Lib
 
@@ -47,12 +49,7 @@ add_executable(${TARGET_NAME}
     src/main.c
     src/ps2.c
     src/ps1.c
-
     src/game_db/game_db.c
-    src/wear_leveling/wear_leveling.c
-    src/wear_leveling/wear_leveling_rp2040_flash.c
-
-    ext/fnv/hash_64a.c
 )
 
 target_compile_definitions(
@@ -60,9 +57,32 @@ target_compile_definitions(
     PICO_XOSC_STARTUP_DELAY_MULTIPLIER=64
 )
 
-target_include_directories(${TARGET_NAME} PUBLIC
-    ext/fnv
-)
+if (SD2PSX_WITH_DEVLINK)
+    target_sources(${TARGET_NAME} PRIVATE
+        src/devlink/mode.c
+        src/devlink/cdc.c
+        src/devlink/sio.c
+        src/devlink/bridge.c
+        src/devlink/protocol/frame.c
+        src/devlink/protocol/link.c
+        src/devlink/protocol/usb.c
+    )
+    target_compile_definitions(${TARGET_NAME} PRIVATE DL_LINK_SLOTS=4)
+    target_include_directories(${TARGET_NAME} PRIVATE src/devlink/protocol)
+    configure_file(src/devlink/sio.pio ${CMAKE_CURRENT_BINARY_DIR}/devlink/sio.pio)
+    pico_generate_pio_header(${TARGET_NAME} ${CMAKE_CURRENT_BINARY_DIR}/devlink/sio.pio)
+    set_source_files_properties(src/devlink/sio.c PROPERTIES COMPILE_DEFINITIONS
+        "PIN_PSX_ACK=${PIN_PSX_ACK};PIN_PSX_SEL=${PIN_PSX_SEL};PIN_PSX_CLK=${PIN_PSX_CLK};PIN_PSX_CMD=${PIN_PSX_CMD};PIN_PSX_DAT=${PIN_PSX_DAT}")
+endif()
+
+if (SD2PSX_WITH_MX4SIO)
+    target_sources(${TARGET_NAME} PRIVATE src/mx4sio/mx4sio.c src/mx4sio/mx4sio_card.c)
+    target_link_libraries(${TARGET_NAME} PRIVATE hardware_dma)
+    configure_file(src/mx4sio/mx4sio_spi.pio ${CMAKE_CURRENT_BINARY_DIR}/mx4sio/mx4sio_spi.pio)
+    pico_generate_pio_header(${TARGET_NAME} ${CMAKE_CURRENT_BINARY_DIR}/mx4sio/mx4sio_spi.pio)
+    set_source_files_properties(src/mx4sio/mx4sio_card.c PROPERTIES COMPILE_DEFINITIONS
+        "PIN_PSX_ACK=${PIN_PSX_ACK};PIN_PSX_SEL=${PIN_PSX_SEL};PIN_PSX_CLK=${PIN_PSX_CLK};PIN_PSX_CMD=${PIN_PSX_CMD};PIN_PSX_DAT=${PIN_PSX_DAT}")
+endif()
 
 target_link_libraries(${TARGET_NAME}
     PRIVATE
@@ -74,23 +94,30 @@ target_link_libraries(${TARGET_NAME}
         gamedb
         sd2psx_version
         sd2psx_common
+        sd2psx_gui
         ps1_card
         ps2_card
         sd2psx_usb
+        mce_usb
         sd_fat
         tinyusb_device
         tinyusb_board
 )
 
 add_dependencies(${TARGET_NAME} gamedb)
-set_target_properties(${TARGET_NAME} PROPERTIES PICO_TARGET_LINKER_SCRIPT ${CMAKE_SOURCE_DIR}/memmap_custom.ld)
+# The linker reserves the PS1 card image on boards without external RAM.
+if (NOT SD2PSX_WITH_PSRAM)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/misc/card_cache.ld" CARD_CACHE_LAYOUT)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS misc/card_cache.ld)
+endif()
+configure_file(memmap_custom.ld "${CMAKE_CURRENT_BINARY_DIR}/firmware.ld" @ONLY)
+set_target_properties(${TARGET_NAME} PROPERTIES PICO_TARGET_LINKER_SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/firmware.ld")
 
 # Common Lib
 
 add_library(sd2psx_common STATIC
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/util.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/debug.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/input.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/des.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/keystore.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/settings.c
@@ -98,11 +125,19 @@ add_library(sd2psx_common STATIC
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/card_config.c
                 ${CMAKE_CURRENT_SOURCE_DIR}/src/serial_input.c)
 
+if (NOT SD2PSX_WITH_PSRAM)
+    target_compile_definitions(sd2psx_common PUBLIC LINKER_CARD_CACHE=1)
+endif()
+
 target_include_directories(sd2psx_common
                 PUBLIC
                     ${CMAKE_CURRENT_SOURCE_DIR}/src
                 PRIVATE )
 target_link_libraries(sd2psx_common PRIVATE sd2psx_version)
+# Display, menus and buttons live in src/gui; common code calls into them.
+target_link_libraries(sd2psx_common PUBLIC sd2psx_gui)
+# Settings storage in flash; psram.h is included without PSRAM, too
+target_link_libraries(sd2psx_common PRIVATE mce_wear_leveling PUBLIC mce_wear_leveling_headers mce_psram_headers)
 
 target_link_libraries(sd2psx_common
                     PRIVATE
@@ -122,26 +157,16 @@ target_compile_options(sd2psx_common
                             -fno-jump-tables)
 
 target_compile_definitions(sd2psx_common PUBLIC
-                            USE_SPI_ARRAY_TRANSFER=1)
+                            USE_SPI_ARRAY_TRANSFER=1
+                            WITH_DEVLINK=$<BOOL:${SD2PSX_WITH_DEVLINK}>
+                            WITH_MX4SIO=$<BOOL:${SD2PSX_WITH_MX4SIO}>)
 if (SD2PSX_WITH_PSRAM)
     target_compile_definitions(sd2psx_common PUBLIC "WITH_PSRAM=1")
+    target_link_libraries(${TARGET_NAME} PRIVATE mce_psram)
 endif()
 
 if (SD2PSX_WITH_GUI)
     target_compile_definitions(sd2psx_common PUBLIC "WITH_GUI=1")
-    target_sources(sd2psx_common PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/gui.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/gui_menu.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/oled.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/splash.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/ui_menu.c
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/ui_theme_mono.c)
-    target_link_libraries(sd2psx_common
-                PUBLIC
-                    lvgl::lvgl
-                PRIVATE
-                    ssd1306
-                    sd2psx_version)
 endif()
 
 if (SD2PSX_WITH_LED)

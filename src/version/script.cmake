@@ -7,7 +7,7 @@ if(Git_FOUND AND EXISTS "${SCRIPT_WORKING_DIR}/../../.git")
     execute_process(COMMAND ${GIT_EXECUTABLE} fetch origin --tags --force
                     WORKING_DIRECTORY ${SCRIPT_WORKING_DIR}
                     OUTPUT_QUIET ERROR_QUIET)
-    execute_process(COMMAND ${GIT_EXECUTABLE} describe --tags --exact-match HEAD --exclude=latest --exclude=nightly
+    execute_process(COMMAND ${GIT_EXECUTABLE} describe --tags --exact-match HEAD --exclude=latest --exclude=nightly --exclude=nightly-*
                     OUTPUT_VARIABLE SD2PSX_VERSION WORKING_DIRECTORY ${SCRIPT_WORKING_DIR}
                     RESULT_VARIABLE git_tag_result
                     OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)

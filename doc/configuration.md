@@ -10,13 +10,15 @@ SD cards can use a GPT partition table or a superfloppy layout, with the filesys
 
 *sd2psXtd* generates a settings file (`.sd2psx/settings.ini`) that allows you to edit some settings through your computer. This is useful when using one SD card with multiple *sd2psx* devices or *MMCE* devices without a display to change settings.
 
+When a card mounts, the device reads the file and adopts its values. Settings changed on the device while no card was mounted are the exception: they keep the device's value and are written to the file, even after a power cycle in between.
+
 A settings file has the following format:
 
 ```ini
 [General]
 Mode=PS2
+USBMode=Normal
 FlippedScreen=OFF
-MCA=OFF
 [PS1]
 Autoboot=ON
 GameID=ON
@@ -42,12 +44,12 @@ Possible values are:
 | CardSize      | `1`, `2`, `4`, `8`, `16`, `32`, `64`, `128` |
 | Variant       | `RETAIL`, `PROTO`, `ARCADE`, `CONQUEST`     |
 | FlippedScreen | `ON`, `OFF`                           |
-| MCA           | `ON`, `OFF`                           |
+| USBMode       | `Normal`, `PS3`, `DevLink`            |
 | EnableControllerCombo | `ON`, `OFF`                   |
 | MaxCardIdx    | `1`–`255`; `0` means unlimited        |
 | MaxChannels   | `1`–`255`                             |
 
-`MCA=ON` selects the PS3 MCA USB profile; `MCA=OFF` selects Serial. Mass storage is temporary and is selected from the [USB Mode menu](usb.md).
+`USBMode` is the saved [USB Mode](usb.md). `DevLink` is only available on firmware built with [DevLink](devlink.md) and runs on the `Mode` bus. Mass storage is temporary and is selected from the USB Mode menu. Older files with `MCA=ON` are still read as `USBMode=PS3`.
 
 `MaxCardIdx` limits the numbered cards and `MaxChannels` sets the default number of channels per card. Set these separately in the `[PS1]` and `[PS2]` sections. The default channel limit is 8, and a per-card `MaxChannels` setting overrides it. `MaxCardIdx=0` is the default unlimited setting; the INI parser accepts positive values, so entering `0` does not reset an existing limit.
 

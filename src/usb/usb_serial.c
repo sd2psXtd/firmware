@@ -110,14 +110,15 @@ static void wait_for_terminal(void) {
 #endif
 }
 
-void usb_serial_start(bool background) {
+void usb_serial_start(bool background, bool startup_wait) {
     if (background)
         background_start();
     /* Sets up stdio_usb's state; output goes through the guarded wrapper. */
     stdio_usb_init();
     stdio_set_driver_enabled(&stdio_usb, false);
     stdio_set_driver_enabled(&stdio_usb_guarded, true);
-    wait_for_terminal();
+    if (startup_wait)
+        wait_for_terminal();
 }
 
 void usb_serial_stop(void) {

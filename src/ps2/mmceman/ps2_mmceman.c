@@ -8,6 +8,7 @@
 #include "card_emu/ps2_mc_internal.h"
 #include "debug.h"
 #include "hardware/timer.h"
+#include "hardware/sync.h"
 #include "history_tracker/ps2_history_tracker.h"
 #include "pico/time.h"
 
@@ -17,6 +18,7 @@
 
 #include "ps2/card_emu/ps2_memory_card.h"
 #include "ps2_mmceman_commands.h"
+#include "ps2_mmceman_fs.h"
 #include "ps2/ps2_cardman.h"
 
 #include "game_db/game_db.h"
@@ -124,7 +126,7 @@ void ps2_mmceman_task(void) {
     if (ps2_cardman_needs_update()
         && (mmceman_switching_timeout < time_us_64())
         && !input_is_any_down()
-        && !mmceman_op_in_progress
+        && !mmceman_op_in_progress && ps2_mmceman_fs_idle()
         && ps2_card_backend_get()->idle()) {
 
         log(LOG_INFO, "%s Switching card now\n", __func__);
@@ -161,10 +163,21 @@ void ps2_mmceman_set_cb(void (*cb)(void))
     mmceman_callback = cb;
 }
 
-void __time_critical_func(ps2_mmceman_queue_tx)(uint8_t byte)
+bool __time_critical_func(ps2_mmceman_queue_tx)(uint8_t byte)
 {
-    mmceman_tx_queued = true;
-    mmceman_tx_byte = byte;
+    /* SEL can rise while the producer finishes a chunk. Publish the byte
+     * and its flag together, only for the still-active transaction. */
+    uint32_t irq = save_and_disable_interrupts();
+    bool queued = !ps2_mc_exit_request && !mmceman_timeout_detected &&
+                  !ps2_card_backend->transactionAborted();
+    if (queued) {
+        mmceman_tx_byte = byte;
+        mmceman_tx_queued = true;
+    }
+    restore_interrupts(irq);
+    if (!queued)
+        ps2_mmceman_abort_transfer();
+    return queued;
 }
 
 bool __time_critical_func(ps2_mmceman_set_gameid)(const uint8_t* const game_id) {

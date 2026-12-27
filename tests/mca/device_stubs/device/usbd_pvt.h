@@ -19,3 +19,4 @@ typedef struct {
 enum { CONTROL_STAGE_SETUP, CONTROL_STAGE_DATA, CONTROL_STAGE_ACK };
 
 usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count);
+void usbd_defer_func(void (*func)(void *), void *param, bool in_isr);

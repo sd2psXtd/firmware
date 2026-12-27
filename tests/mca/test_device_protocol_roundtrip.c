@@ -61,6 +61,7 @@ void watchdog_reboot(uint32_t pc, uint32_t sp, uint32_t delay_ms) {
     (void)sp;
     (void)delay_ms;
 }
+void devlink_cdc_stop(void) {}
 int settings_get_mode(bool temporary) { (void)temporary; return 1; }
 int settings_get_usb_mode(bool current) { (void)current; return USB_MODE_MCA; }
 int settings_get_ps2_variant(void) { return 1; }

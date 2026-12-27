@@ -22,7 +22,9 @@ for the removed `mca_comms`/Core 0 page scheduler:
 - `device`, `device_protocol`: endpoint ownership/backpressure, reset-interface
   handling, presence ordering, profile selection, complete USB round trips, and
   host pipe resets (SET_CONFIGURATION, SET_INTERFACE, CLEAR_FEATURE(HALT)) that
-  must drop armed transfers and return the data toggles to DATA0.
+  must drop armed transfers and return the data toggles to DATA0. The CDC
+  checks cover deferred rearming, queued input and reset restrictions while
+  Mass or MX4SIO owns the card.
 - `protocol`, `protocol_debug`: readiness/storage transitions, authorization,
   timeout recovery, reset/discard behavior, reply draining, and debug exit.
 - `backends`, `selector`: PS1/PS2 backend boundaries, MMCEMAN continuation bytes,
@@ -31,7 +33,9 @@ for the removed `mca_comms`/Core 0 page scheduler:
   command handlers, including reset during a write's commit.
 - `ps1_commands`, `ps1_dma_order`: real PS1 command framing and cache behavior,
   checksum/truncation/bounds protection, and read-DMA ordering before writes.
-- `mode_reset`: persisted/temporary settings and PS1 reset behavior.
+- `mode_reset`, `mode_reset_no_devlink`: persisted and temporary settings and
+  PS1 reset behavior. The DevLink build also exercises interrupted saves,
+  journal recovery and switching between cards with different settings.
 
 The host mocks implement only the SDK/USB/storage boundaries needed by these
 tests. They do not emulate physical PIO timing. Device hardware tests and firmware
