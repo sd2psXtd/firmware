@@ -165,10 +165,33 @@ extern "C" int sd_read(int fd, void *buf, size_t count) {
 extern "C" int sd_write(int fd, void *buf, size_t count) {
     CHECK_FD(fd);
     int retry = 5;
+    fspos_t pos;
+    files[fd].fgetpos(&pos);
     size_t ret = files[fd].write(buf, count);
     while (ret != count && retry-- > 0) {
+        /* a failed write can leave both the position and the current cluster advanced, so restore
+           them before trying again. seekSet() is not enough: it does nothing if the position is
+           unchanged, even if the cluster has moved, and the retry would hit the wrong cluster */
+        files[fd].fsetpos(&pos);
         ret = files[fd].write(buf, count);
     }
+
+    return ret;
+}
+
+extern "C" int sd_write_isolated(int fd, void *buf) {
+    CHECK_FD(fd);
+    size_t count = SD_BLOCK_SIZE;
+    int retry = 5;
+    fspos_t pos;
+    files[fd].fgetpos(&pos);
+    sd.card()->setSingleSectorWriteCmd(true);
+    size_t ret = files[fd].write(buf, count);
+    while (ret != count && retry-- > 0) {
+        files[fd].fsetpos(&pos);
+        ret = files[fd].write(buf, count);
+    }
+    sd.card()->setSingleSectorWriteCmd(false);
 
     return ret;
 }

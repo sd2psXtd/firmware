@@ -7,3 +7,5 @@ bigmem_t bigmem;
 uint8_t cache[128 * 1024];
 _Static_assert(sizeof(cache) >= BIGMEM_CACHE_MIN_BYTES, "shared cache too small");
 #endif
+
+uint8_t dirty_flushbuf[DIRTY_FLUSHBUF_SIZE];
