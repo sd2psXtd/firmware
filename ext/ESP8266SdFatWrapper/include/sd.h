@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define SD_BLOCK_SIZE 512
+
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
@@ -78,6 +80,7 @@ int sd_close(int fd);
 void sd_flush(int fd);
 int sd_read(int fd, void *buf, size_t count);
 int sd_write(int fd, void *buf, size_t count);
+int sd_write_isolated(int fd, void *buf);
 /* Checked storage path: one write, accepted prefix from position progress.
  * Nonzero return denotes failure; accepted bytes can still be nonzero. */
 int sd_write_once(int fd, const void *buf, uint32_t count, uint32_t *written);

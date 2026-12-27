@@ -2,6 +2,8 @@
 #include <inttypes.h>
 #include <stdint.h>
 
+#define DIRTY_FLUSHBUF_SIZE (512 * 16)
+
 typedef union {
     uint32_t align; /* word aligned for borrowers (DevLink Mode) */
     struct {
@@ -29,3 +31,4 @@ extern bigmem_t bigmem;
 #define BIGMEM_CACHE_MIN_BYTES (16 * 1024)
 
 extern uint8_t cache[];
+extern uint8_t dirty_flushbuf[DIRTY_FLUSHBUF_SIZE];
