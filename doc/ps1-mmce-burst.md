@@ -124,6 +124,9 @@ Reload values are for SIO0 (one byte = 8 x reload CPU cycles).
    - *Two bytes in flight:* SCK never pauses while the CPU keeps up, 32 cycles per byte
      at reload `04`. That takes 32-bit reads of the data register, four bytes at a time
      (`burst_quad.S`); a loop with a status read per byte is too slow below reload `05`.
+     At reload `03` a byte has only 24 cycles. Wait for room (SIO_STAT bit 0) before one byte of
+     four, and write the other three 8 x reload cycles after the one before: SCK and the CPU
+     run from the same clock (`burst_timed.S`; good at every rate).
      Interrupts must be off and no DMA channel may move data: beside GPU DMA it failed at
      reload `05` to `0C`, beside MDEC DMA 1 to 40 % of the pieces were bad, depending on the
      clock mode. **Clear the enable bits of all seven channels in DPCR (`1F8010F0`, bits 3, 7,
@@ -137,12 +140,14 @@ Reload values are for SIO0 (one byte = 8 x reload CPU cycles).
    miss is long enough for a one-bit pause. A miss loads only from the missed word to
    the end of its 16-byte line, so having run a neighbouring instruction is not
    enough. Test with a cold cache and the loop at all four word positions.
+   After the last byte SIO_STAT bit 2 (all sent) rises up to one bit before the byte is in the
+   FIFO. Wait a byte's time more, or the last word is wrong from reload `0A` on.
 3. Check both sums before using the data. Ask again after a bad piece.
    **Do not use one fixed rate.** What the wiring takes differs from setup to setup:
    cables, adapters, and what is plugged into the controller port, which shares the
    lines. Find the fastest clean rate at the start, go to the next slower one when
    too many pieces fail, and try the faster one again from time to time. The
-   reference client and patcher_v2 try reload 4, 5, 6, 7, 8, 10, 12, 15, 18, 22, 27
+   reference client and patcher_v2 try reload 3, 4, 5, 6, 7, 8, 10, 12, 15, 18, 22, 27
    and 33 (each about a fifth slower) with every clock mode, and after them comes the
    acknowledged read.
 4. After about 1000 busy answers send `ABORT` once: an unfinished `READ_SECTORS`
@@ -150,7 +155,7 @@ Reload values are for SIO0 (one byte = 8 x reload CPU cycles).
 5. Use bursts only on a console that completes bytes without /ACK in time. A
    MiSTer SNAC port needs about 1.8 ms per byte then, so time a test burst first.
 
-The reference client is `src/disc_burst.c` and `src/burst_quad.S` of the
+The reference client is `src/disc_burst.c`, `src/burst_quad.S` and `src/burst_timed.S` of the
 ps1-mmce-speed test app.
 
 ## The card's side
@@ -249,6 +254,15 @@ At reload 4, 2048-byte pieces, by sectors per request:
 | random | 584 | 741 | 847 | 914 | 954 | 973 |
 
 `READ_SECTORS` with every byte acknowledged: 129 to 137.
+
+The timed loop, no controller, firmware r9, 2026-12-27, 16 sectors per request. Reload 3 needs clock
+mode 8 or C, with mode 0 no piece is good; the others in mode 0. About 300 MiB at reload 3 and 3 MiB
+at each of the others, without a bad piece:
+
+| Reload | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 12 | 15 | 18 | 22 | 27 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 412-byte pieces | 1075 | 849 | 699 | 594 | 517 | 457 | 371 | 313 | 253 | 212 | 166 | 143 |
+| 2048-byte pieces | 1270 | 970 | 784 | 658 | 567 | 498 | 400 | 335 | 269 | 224 | 184 | 150 |
 
 One reload, older loop, 2026-12-21:
 
