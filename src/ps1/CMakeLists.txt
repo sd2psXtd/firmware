@@ -8,9 +8,15 @@ add_library(ps1_card STATIC
             ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce.c
             ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs.c
             ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_disc.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_disc_ops.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_views.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_overlay.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_burst.c
             ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_playlist.c
             ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_sound.c
             ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_commands.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_disc_commands.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/mmce/ps1_mmce_fs_wire.c
 
             ${CMAKE_CURRENT_SOURCE_DIR}/ps1_cardman.c
             ${CMAKE_CURRENT_SOURCE_DIR}/ps1_dirty.c

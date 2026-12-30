@@ -1,5 +1,7 @@
+/* Core 1 side of MMCE FS: files, directories and the routing of command 0x28.
+ * Disc images: ps1_mmce_fs_disc_commands.c. */
 #include "ps1_mmce_fs_commands.h"
-#include "ps1/card_emu/ps1_card_backend.h"
+#include "ps1_mmce_fs_wire.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -9,94 +11,41 @@
 #include "pico.h"
 #include "pico/critical_section.h"
 #include "pico/time.h"
+#include "ps1/card_emu/ps1_card_backend.h"
 #include "ps1/card_emu/ps1_memory_card.h"
 #include "ps1_mmce_fs.h"
-#include "ps1_mmce_fs_disc.h"
 
-#define receiveOrNextCmd(cmd) do { \
-    if (ps1_card_backend_get()->recv_mc(cmd) != PS1_RECEIVE_OK || !ps1_card_active) return; \
-} while (0)
-
-#define respondOrNextCmd(response) do { \
-    if (!ps1_card_active) return; \
-    ps1_card_backend_get()->respond(response); \
-} while (0)
-
-#define MMCE_FS_STREAM_BLOCK_READY 0x01U
-#define MMCE_FS_STREAM_COMPLETE    0x02U
-#define MMCE_FS_STREAM_ZEROS       0xACU /* bursts only; far from the others */
-#define MMCE_FS_STATUS_BUSY        0xF0U
-#define MMCE_FS_READ_LOOKAHEAD_US   1000U
-#define MMCE_FS_CAPABILITIES_SIZE   16U
 #define MMCE_FS_CAPABILITY_SENTINEL 0xFFU
 
-typedef struct {
-    char magic[4];
-    uint16_t protocol_version;
-    uint8_t read_buffer_count;
-    uint8_t read_block_shift;
-    uint16_t max_read_blocks;
-    uint16_t max_write_bytes;
-    uint16_t max_path_bytes;
-    uint8_t max_handles;
-    uint8_t supported_open_flags;
-} fs_capabilities_t;
-
-static const fs_capabilities_t fs_capabilities = {
-    .magic = {'M', 'F', 'S', '1'},
-    .protocol_version = PS1_MMCE_FS_PROTOCOL_VERSION,
-    .read_buffer_count = PS1_MMCE_FS_BUFFER_COUNT,
-    .read_block_shift = 8U,
-    .max_read_blocks = PS1_MMCE_FS_MAX_READ_BLOCKS,
-    .max_write_bytes = PS1_MMCE_FS_MAX_TRANSFER,
-    .max_path_bytes = PS1_MMCE_FS_MAX_PATH,
-    .max_handles = PS1_MMCE_FS_MAX_HANDLES,
-    .supported_open_flags = 0x3FU,
+#define U16_BE(value) (uint8_t)((value) >> 8U), (uint8_t)(value)
+static const uint8_t fs_capabilities_frame[] = {
+    PS1_MMCE_FS_RESULT_OK,
+    'M', 'F', 'S', '1',
+    U16_BE(PS1_MMCE_FS_PROTOCOL_VERSION),
+    PS1_MMCE_FS_BUFFER_COUNT,
+    8U, /* read block size as a shift */
+    U16_BE(PS1_MMCE_FS_MAX_READ_BLOCKS),
+    U16_BE(PS1_MMCE_FS_MAX_TRANSFER),
+    U16_BE(PS1_MMCE_FS_MAX_PATH),
+    PS1_MMCE_FS_MAX_HANDLES,
+    0x3FU, /* supported open flags */
+    MMCE_FS_CAPABILITY_SENTINEL,
 };
+_Static_assert(sizeof(fs_capabilities_frame) == 18U, "GET_CAPABILITIES frame");
 
-typedef enum {
-    FS_PHASE_PARAMETERS,
-    FS_PHASE_POLL,
-} fs_command_phase_t;
+#define fs_session ps1_fs_session
 
-/* Core 1 returns BUSY while Core 0 executes storage operations. Reads may
-   wait up to READ_LOOKAHEAD_US between blocks before ending the transfer. */
-typedef enum {
-    FS_STAGE_NONE = 0,
-    FS_STAGE_RESULT,
-    FS_STAGE_READ_BLOCK,
-    FS_STAGE_READ_FOOTER,
-    FS_STAGE_WRITE_BLOCK,
-} fs_session_stage_t;
+/* Streaming reads queue bytes without waiting for the client's after each. */
+#define respondOrNextCmd(response) do { \
+    if (!ps1_fs_wire_respond(response)) return; \
+} while (0)
 
-typedef struct {
-    fs_session_stage_t stage;
-    ps1_mmce_fs_command_t command;
-    uint32_t bytes_transferred;
-    uint32_t requested_bytes;
-    uint16_t block_sequence;
-    uint16_t pending_write_bytes;
-    ps1_mmce_fs_result_t read_result;
-} fs_session_t;
-
-static fs_session_t fs_session;
 static bool fs_abort_issued;
-
-static void fs_session_clear(void) {
-    memset(&fs_session, 0, sizeof(fs_session));
-}
 
 void ps1_mmce_fs_commands_abort(void) {
     ps1_mmce_fs_abort();
-    fs_session_clear();
+    ps1_fs_session_clear();
     fs_abort_issued = true;
-}
-
-static void __time_critical_func(fs_respond_busy)(void) {
-    uint8_t _;
-    respondOrNextCmd(MMCE_FS_STATUS_BUSY);
-    receiveOrNextCmd(&_);
-    respondOrNextCmd(0xFF);
 }
 
 static bool __time_critical_func(fs_utf8_valid)(const uint8_t* text, size_t length) {
@@ -180,297 +129,72 @@ static ps1_mmce_fs_result_t __time_critical_func(fs_validate_path)(const char* p
     return result;
 }
 
-/* An invalid length omits the payload, including the second RENAME path.
-   Completion distinguishes macro exits from a fully received invalid path. */
-static void __time_critical_func(fs_receive_path)(char* path, bool allow_root, bool* complete, ps1_mmce_fs_result_t* result, bool* payload_omitted) {
-    uint8_t high = 0U;
-    uint8_t low = 0U;
-    *complete = false;
+bool __time_critical_func(ps1_fs_receive_path)(char* path, bool allow_root, ps1_mmce_fs_result_t* result, bool* payload_omitted) {
+    uint32_t length;
     *result = PS1_MMCE_FS_RESULT_OK;
     *payload_omitted = false;
-    respondOrNextCmd(0x00);
-    receiveOrNextCmd(&high);
-    respondOrNextCmd(0x00);
-    receiveOrNextCmd(&low);
-    uint16_t length = ((uint16_t)high << 8U) | low;
-    if (length == 0U) {
-        if (allow_root) {
-            path[0] = '\0';
-        } else {
-            *result = PS1_MMCE_FS_RESULT_INVALID;
-            *payload_omitted = true;
-        }
-    } else if (length > PS1_MMCE_FS_MAX_PATH) {
-        *result = PS1_MMCE_FS_RESULT_NAME_TOO_LONG;
+    if (!ps1_fs_wire_receive_number(&length, 2U)) {
+        return false;
+    }
+    if (length == 0U && allow_root) {
+        path[0] = '\0';
+    } else if (length == 0U || length > PS1_MMCE_FS_MAX_PATH) {
+        *result = length == 0U ? PS1_MMCE_FS_RESULT_INVALID : PS1_MMCE_FS_RESULT_NAME_TOO_LONG;
         *payload_omitted = true;
     } else {
-        for (uint16_t index = 0U; index < length; ++index) {
-            uint8_t byte = 0U;
-            respondOrNextCmd(0x00);
-            receiveOrNextCmd(&byte);
-            path[index] = (char)byte;
+        if (!ps1_fs_wire_receive(path, length)) {
+            return false;
         }
-        *result = fs_validate_path(path, length, allow_root);
+        *result = fs_validate_path(path, (uint16_t)length, allow_root);
     }
-    *complete = true;
-}
-
-static bool __time_critical_func(fs_receive_u32)(uint32_t* value) {
-    uint32_t received = 0U;
-    bool complete = ps1_card_active;
-    for (unsigned index = 0U; index < 4U && complete; ++index) {
-        uint8_t byte = 0U;
-        ps1_card_backend_get()->respond(0x00);
-        complete = ps1_card_backend_get()->recv_mc(&byte) == PS1_RECEIVE_OK && ps1_card_active;
-        received = (received << 8U) | byte;
-    }
-    if (complete) {
-        *value = received;
-    }
-    return complete;
-}
-
-static bool __time_critical_func(fs_receive_u64)(uint64_t* value) {
-    uint32_t high = 0U;
-    uint32_t low = 0U;
-    bool complete = fs_receive_u32(&high) && fs_receive_u32(&low);
-    if (complete) {
-        *value = ((uint64_t)high << 32U) | low;
-    }
-    return complete;
-}
-
-static bool __time_critical_func(fs_receive_u16)(uint16_t* value) {
-    uint16_t received = 0U;
-    bool complete = ps1_card_active;
-    for (unsigned index = 0U; index < 2U && complete; ++index) {
-        uint8_t byte = 0U;
-        ps1_card_backend_get()->respond(0x00);
-        complete = ps1_card_backend_get()->recv_mc(&byte) == PS1_RECEIVE_OK && ps1_card_active;
-        received = (uint16_t)((received << 8U) | byte);
-    }
-    if (complete) {
-        *value = received;
-    }
-    return complete;
-}
-
-static void __time_critical_func(fs_send_result_frame)(ps1_mmce_fs_result_t result) {
-    uint8_t _;
-    respondOrNextCmd((uint8_t)result);          receiveOrNextCmd(&_);
-    respondOrNextCmd(0xFF);
-}
-
-static void __time_critical_func(fs_send_open_result_frame)(ps1_mmce_fs_result_t result, uint8_t handle) {
-    uint8_t _;
-    uint8_t retVal = result == PS1_MMCE_FS_RESULT_OK ? handle : 0xFFU;
-    respondOrNextCmd((uint8_t)result);                  receiveOrNextCmd(&_);
-    respondOrNextCmd(retVal);                           receiveOrNextCmd(&_);
-    if (result == PS1_MMCE_FS_RESULT_OK) {
-        ps1_mmce_fs_mark_handle_delivered(handle);
-    }
-    respondOrNextCmd(0xFF);
-}
-
-static void __time_critical_func(fs_send_stream_footer)(ps1_mmce_fs_result_t result, uint32_t count) {
-    uint8_t _;
-    respondOrNextCmd(MMCE_FS_STREAM_COMPLETE);    receiveOrNextCmd(&_);
-    respondOrNextCmd((uint8_t)result);            receiveOrNextCmd(&_);
-    respondOrNextCmd((uint8_t)(count >> 24U));    receiveOrNextCmd(&_);
-    respondOrNextCmd((uint8_t)(count >> 16U));    receiveOrNextCmd(&_);
-    respondOrNextCmd((uint8_t)(count >> 8U));     receiveOrNextCmd(&_);
-    respondOrNextCmd((uint8_t)count);             receiveOrNextCmd(&_);
-    respondOrNextCmd(0xFF);
-}
-
-static uint8_t* __time_critical_func(fs_serialize_u16_be)(uint8_t* output, uint16_t value) {
-    output[0] = (uint8_t)(value >> 8U);
-    output[1] = (uint8_t)value;
-    return output + 2U;
-}
-
-/* Serialize fields explicitly; native struct padding and byte order are not wire data. */
-static void __time_critical_func(fs_serialize_capabilities)(const fs_capabilities_t* capabilities, uint8_t* output) {
-    memcpy(output, capabilities->magic, sizeof(capabilities->magic));
-    uint8_t* next_byte = output + sizeof(capabilities->magic);
-    next_byte = fs_serialize_u16_be(next_byte, capabilities->protocol_version);
-    *next_byte++ = capabilities->read_buffer_count;
-    *next_byte++ = capabilities->read_block_shift;
-    next_byte = fs_serialize_u16_be(next_byte, capabilities->max_read_blocks);
-    next_byte = fs_serialize_u16_be(next_byte, capabilities->max_write_bytes);
-    next_byte = fs_serialize_u16_be(next_byte, capabilities->max_path_bytes);
-    *next_byte++ = capabilities->max_handles;
-    *next_byte = capabilities->supported_open_flags;
+    return true;
 }
 
 static void __time_critical_func(fs_cmd_get_capabilities)(void) {
-    uint8_t discarded_byte = 0U;
-    respondOrNextCmd(PS1_MMCE_FS_RESULT_OK);
-    receiveOrNextCmd(&discarded_byte);
-
-    uint8_t serialized_capabilities[MMCE_FS_CAPABILITIES_SIZE];
-    fs_serialize_capabilities(&fs_capabilities, serialized_capabilities);
-    for (size_t index = 0U; index < sizeof(serialized_capabilities); ++index) {
-        respondOrNextCmd(serialized_capabilities[index]);
-        receiveOrNextCmd(&discarded_byte);
-    }
-
-    /* The capability sentinel is acknowledged; the selection terminator is final. */
-    respondOrNextCmd(MMCE_FS_CAPABILITY_SENTINEL);
-    receiveOrNextCmd(&discarded_byte);
-    respondOrNextCmd(0xFF);
-}
-/* Request preparation is allowed only while both the session and worker are idle. */
-static ps1_mmce_fs_op_data_t* __time_critical_func(fs_prepare_operation)(void) {
-    ps1_mmce_fs_op_data_t* op_data = NULL;
-    if (fs_session.command == PS1_MMCE_FS_CMD_READ_AT) {
-        fs_session_clear();   /* positionless; nothing to rewind */
-    }
-    /* The READ_AT ring shares op_data buffers (non-PSRAM) and file positions. */
-    if (fs_session.stage == FS_STAGE_NONE && ps1_mmce_fs_is_ready() && ps1_mmce_fs_ra_quiesce()) {
-        op_data = ps1_mmce_fs_get_op_data();
-        memset(op_data, 0, sizeof(*op_data));
-    }
-    return op_data;
-}
-
-static void __time_critical_func(fs_start_operation)(ps1_mmce_fs_command_t command, fs_session_stage_t stage, ps1_mmce_fs_operation_t operation) {
-    fs_session.command = command;
-    fs_session.stage = stage;
-    ps1_mmce_fs_signal_operation(operation);
-    fs_respond_busy();
-}
-
-static void __time_critical_func(fs_poll_open_result)(void) {
-    if (!ps1_mmce_fs_is_ready()) {
-        fs_respond_busy();
-    } else {
-        ps1_mmce_fs_op_data_t* op_data = ps1_mmce_fs_get_op_data();
-        uint8_t handle = op_data->handle;
-        ps1_mmce_fs_result_t result = (ps1_mmce_fs_result_t)op_data->result;
-        fs_session_clear();
-        fs_send_open_result_frame(result, handle);
-    }
-}
-
-static void __time_critical_func(fs_poll_status_result)(void) {
-    if (!ps1_mmce_fs_is_ready()) {
-        fs_respond_busy();
-    } else {
-        ps1_mmce_fs_result_t result = (ps1_mmce_fs_result_t)ps1_mmce_fs_get_op_data()->result;
-        fs_session_clear();
-        fs_send_result_frame(result);
-    }
+    uint8_t frame[sizeof(fs_capabilities_frame)]; /* no flash access between the bytes */
+    memcpy(frame, fs_capabilities_frame, sizeof(frame));
+    ps1_fs_send_frame(frame, sizeof(frame));
 }
 
 static void __time_critical_func(fs_cmd_open)(ps1_mmce_fs_command_t command, fs_command_phase_t phase) {
-    if (phase == FS_PHASE_PARAMETERS) {
-        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
-        if (op_data == NULL) {
-            fs_send_open_result_frame(PS1_MMCE_FS_RESULT_INTERNAL, 0xFFU);
+    if (phase == FS_PHASE_POLL) {
+        ps1_fs_poll_open_result();
+        return;
+    }
+    const bool directory = command == PS1_MMCE_FS_CMD_OPEN_DIR;
+    ps1_mmce_fs_op_data_t* op_data = ps1_fs_prepare_operation();
+    ps1_mmce_fs_result_t result;
+    bool payload_omitted;
+    if (op_data == NULL) {
+        ps1_fs_send_open_result(PS1_MMCE_FS_RESULT_INTERNAL, 0xFFU);
+    } else if ((directory || ps1_fs_wire_receive(&op_data->flags, 1U)) &&
+               ps1_fs_receive_path(op_data->path[0], directory, &result, &payload_omitted)) {
+        if (result != PS1_MMCE_FS_RESULT_OK) {
+            ps1_fs_send_open_result(result, 0xFFU);
         } else {
-            bool directory = command == PS1_MMCE_FS_CMD_OPEN_DIR;
-            bool disc = command == PS1_MMCE_FS_CMD_OPEN_DISC;
-            if (command == PS1_MMCE_FS_CMD_OPEN_DISC_BLOB) {
-                /* disc handle, tag[4], access; no path */
-                respondOrNextCmd(0x00);
-                receiveOrNextCmd(&op_data->handle);
-                for (unsigned index = 0U; index < 4U; ++index) {
-                    uint8_t byte = 0U;
-                    respondOrNextCmd(0x00);
-                    receiveOrNextCmd(&byte);
-                    op_data->path[0][index] = (char)byte;
-                }
-                respondOrNextCmd(0x00);
-                receiveOrNextCmd(&op_data->flags);
-                if (ps1_card_active) {
-                    fs_start_operation(command, FS_STAGE_RESULT, PS1_MMCE_FS_OP_OPEN_BLOB);
-                }
-                return;
-            }
-            if (!directory && !disc) {
-                respondOrNextCmd(0x00);
-                receiveOrNextCmd(&op_data->flags);
-            }
-            bool complete = false;
-            bool payload_omitted = false;
-            ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
-            fs_receive_path(op_data->path[0], directory, &complete, &result, &payload_omitted);
-            if (complete && ps1_card_active) {
-                if (result != PS1_MMCE_FS_RESULT_OK) {
-                    fs_send_open_result_frame(result, 0xFFU);
-                } else {
-                    fs_start_operation(command, FS_STAGE_RESULT,
-                                       disc ? PS1_MMCE_FS_OP_OPEN_DISC
-                                            : directory ? PS1_MMCE_FS_OP_OPEN_DIR : PS1_MMCE_FS_OP_OPEN_FILE);
-                }
-            }
+            ps1_fs_start_operation(command, FS_STAGE_RESULT, directory ? PS1_MMCE_FS_OP_OPEN_DIR : PS1_MMCE_FS_OP_OPEN_FILE);
         }
-    } else if (phase == FS_PHASE_POLL) {
-        fs_poll_open_result();
+    }
+}
+
+/* Commands whose only parameter is a handle. */
+static void __time_critical_func(fs_start_handle_operation)(ps1_mmce_fs_command_t command, ps1_mmce_fs_operation_t operation) {
+    ps1_mmce_fs_op_data_t* op_data = ps1_fs_prepare_operation();
+    if (op_data == NULL) {
+        ps1_fs_send_result(PS1_MMCE_FS_RESULT_INTERNAL);
+    } else if (ps1_fs_wire_receive(&op_data->handle, 1U)) {
+        ps1_fs_start_operation(command, FS_STAGE_RESULT, operation);
     }
 }
 
 static void __time_critical_func(fs_cmd_close)(ps1_mmce_fs_command_t command, fs_command_phase_t phase) {
-    if (phase == FS_PHASE_PARAMETERS) {
-        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
-        if (op_data == NULL) {
-            fs_send_result_frame(PS1_MMCE_FS_RESULT_INTERNAL);
-        } else {
-            respondOrNextCmd(0x00);
-            receiveOrNextCmd(&op_data->handle);
-            if (ps1_card_active) {
-                fs_start_operation(command, FS_STAGE_RESULT,
-                                   command == PS1_MMCE_FS_CMD_CLOSE_DIR    ? PS1_MMCE_FS_OP_CLOSE_DIR
-                                   : command == PS1_MMCE_FS_CMD_CLOSE_DISC ? PS1_MMCE_FS_OP_CLOSE_DISC
-                                   : command == PS1_MMCE_FS_CMD_CLOSE_ALL  ? PS1_MMCE_FS_OP_CLOSE_ALL
-                                                                           : PS1_MMCE_FS_OP_CLOSE_FILE);
-            }
-        }
-    } else if (phase == FS_PHASE_POLL) {
-        fs_poll_status_result();
-    }
-}
-
-static void __time_critical_func(fs_cmd_set_overlay)(fs_command_phase_t phase) {
-    if (phase == FS_PHASE_PARAMETERS) {
-        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
-        if (op_data == NULL) {
-            fs_send_result_frame(PS1_MMCE_FS_RESULT_INTERNAL);
-            return;
-        }
-        respondOrNextCmd(0x00);
-        receiveOrNextCmd(&op_data->handle);
-        for (unsigned index = 0U; index < 4U; ++index) {
-            uint8_t byte = 0U;
-            respondOrNextCmd(0x00);
-            receiveOrNextCmd(&byte);
-            op_data->path[0][index] = (char)byte;
-        }
-        if (fs_receive_u32(&op_data->length) && ps1_card_active) {
-            fs_start_operation(PS1_MMCE_FS_CMD_SET_DISC_OVERLAY, FS_STAGE_RESULT, PS1_MMCE_FS_OP_SET_OVERLAY);
-        }
-    } else if (phase == FS_PHASE_POLL) {
-        fs_poll_status_result();
-    }
-}
-
-static void __time_critical_func(fs_cmd_change_disc)(fs_command_phase_t phase) {
-    if (phase == FS_PHASE_PARAMETERS) {
-        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
-        if (op_data == NULL) {
-            fs_send_result_frame(PS1_MMCE_FS_RESULT_INTERNAL);
-            return;
-        }
-        respondOrNextCmd(0x00);
-        receiveOrNextCmd(&op_data->handle);
-        respondOrNextCmd(0x00);
-        receiveOrNextCmd(&op_data->flags);
-        if (ps1_card_active) {
-            fs_start_operation(PS1_MMCE_FS_CMD_CHANGE_DISC, FS_STAGE_RESULT, PS1_MMCE_FS_OP_CHANGE_DISC);
-        }
-    } else if (phase == FS_PHASE_POLL) {
-        fs_poll_status_result();
+    if (phase == FS_PHASE_POLL) {
+        ps1_fs_poll_status_result();
+    } else {
+        fs_start_handle_operation(command, command == PS1_MMCE_FS_CMD_CLOSE_DIR    ? PS1_MMCE_FS_OP_CLOSE_DIR
+                                           : command == PS1_MMCE_FS_CMD_CLOSE_DISC ? PS1_MMCE_FS_OP_CLOSE_DISC
+                                           : command == PS1_MMCE_FS_CMD_CLOSE_ALL  ? PS1_MMCE_FS_OP_CLOSE_ALL
+                                                                                   : PS1_MMCE_FS_OP_CLOSE_FILE);
     }
 }
 
@@ -479,8 +203,8 @@ static void __time_critical_func(fs_send_read_footer)(void) {
     ps1_mmce_fs_result_t result = fs_session.read_result;
     /* Retire the session before sending. If the footer is interrupted,
        the client recovers with ABORT and a fresh read at a known offset. */
-    fs_session_clear();
-    fs_send_stream_footer(result, count);
+    ps1_fs_session_clear();
+    ps1_fs_send_stream_footer(result, count);
     if (ps1_card_active) {
         ps1_mmce_fs_finish_read();
     }
@@ -496,11 +220,10 @@ static uint8_t __time_critical_func(fs_read_buffer_state)(ps1_mmce_fs_op_data_t*
 /* Streaming reads enqueue bytes without the receive interleave of result frames. */
 /* READ_FILE / READ_AT block: status, sequence:u16, length:u16, then the bytes. */
 static void __time_critical_func(fs_send_block_header)(uint16_t block_length) {
-    respondOrNextCmd(MMCE_FS_STREAM_BLOCK_READY);
-    respondOrNextCmd((uint8_t)(fs_session.block_sequence >> 8U));
-    respondOrNextCmd((uint8_t)fs_session.block_sequence);
-    respondOrNextCmd((uint8_t)(block_length >> 8U));
-    respondOrNextCmd((uint8_t)block_length);
+    const uint8_t header[] = {MMCE_FS_STREAM_BLOCK_READY, U16_BE(fs_session.block_sequence), U16_BE(block_length)};
+    for (unsigned index = 0U; index < sizeof(header); ++index) {
+        respondOrNextCmd(header[index]);
+    }
 }
 
 static void __time_critical_func(fs_end_read_stream)(ps1_mmce_fs_result_t result) {
@@ -549,7 +272,7 @@ static void __time_critical_func(fs_poll_read_blocks)(void) {
         uint8_t state = fs_read_buffer_state(op_data, tail);
         if (state == PS1_MMCE_FS_BUFFER_NOT_READY) {
             if (!ps1_mmce_fs_is_ready()) {
-                fs_respond_busy();
+                ps1_fs_send_busy();
             } else {
                 fs_end_read_stream((ps1_mmce_fs_result_t)op_data->result);
             }
@@ -579,7 +302,7 @@ static void __time_critical_func(fs_poll_read_blocks)(void) {
             respondOrNextCmd(0xFF);
             continue_stream = false;
         } else if (fs_session.bytes_transferred == fs_session.requested_bytes) {
-            fs_session_clear();
+            ps1_fs_session_clear();
             respondOrNextCmd(0xFF);
             if (ps1_card_active) {
                 ps1_mmce_fs_finish_read();
@@ -592,39 +315,44 @@ static void __time_critical_func(fs_poll_read_blocks)(void) {
     }
 }
 
-static bool __time_critical_func(fs_read_length_valid)(uint16_t block_count, uint16_t final_length) {
-    bool valid = block_count <= PS1_MMCE_FS_MAX_READ_BLOCKS;
-    valid = valid && (block_count == 0U ? final_length == 0U : final_length != 0U && final_length <= PS1_MMCE_FS_BLOCK_SIZE);
-    return valid;
+static bool __time_critical_func(fs_read_length_valid)(uint32_t block_count, uint32_t final_length) {
+    if (block_count == 0U) {
+        return final_length == 0U;
+    }
+    return block_count <= PS1_MMCE_FS_MAX_READ_BLOCKS && final_length != 0U && final_length <= PS1_MMCE_FS_BLOCK_SIZE;
+}
+
+static uint32_t __time_critical_func(fs_read_length)(uint32_t block_count, uint32_t final_length) {
+    return block_count == 0U ? 0U : (block_count - 1U) * PS1_MMCE_FS_BLOCK_SIZE + final_length;
+}
+
+static void __time_critical_func(fs_start_read)(void) {
+    ps1_mmce_fs_op_data_t* op_data = ps1_fs_prepare_operation();
+    uint32_t block_count, final_length;
+    if (op_data == NULL) {
+        ps1_fs_send_stream_footer(PS1_MMCE_FS_RESULT_INTERNAL, 0U);
+        return;
+    }
+    if (!ps1_fs_wire_receive(&op_data->handle, 1U) || !ps1_fs_wire_receive_number(&block_count, 2U) ||
+        !ps1_fs_wire_receive_number(&final_length, 2U)) {
+        return;
+    }
+    if (!fs_read_length_valid(block_count, final_length)) {
+        ps1_fs_send_stream_footer(PS1_MMCE_FS_RESULT_RANGE, 0U);
+        return;
+    }
+    op_data->length = fs_read_length(block_count, final_length);
+    fs_session.requested_bytes = op_data->length;
+    ps1_fs_start_operation(PS1_MMCE_FS_CMD_READ_FILE, FS_STAGE_READ_BLOCK, PS1_MMCE_FS_OP_READ);
 }
 
 static void __time_critical_func(fs_cmd_read)(fs_command_phase_t phase) {
     if (phase == FS_PHASE_PARAMETERS) {
-        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
-        if (op_data == NULL) {
-            fs_send_stream_footer(PS1_MMCE_FS_RESULT_INTERNAL, 0U);
-        } else {
-            respondOrNextCmd(0x00);
-            receiveOrNextCmd(&op_data->handle);
-            uint16_t block_count = 0U;
-            uint16_t final_length = 0U;
-            bool complete = fs_receive_u16(&block_count) && fs_receive_u16(&final_length);
-            if (complete && ps1_card_active) {
-                if (!fs_read_length_valid(block_count, final_length)) {
-                    fs_send_stream_footer(PS1_MMCE_FS_RESULT_RANGE, 0U);
-                } else {
-                    op_data->length = block_count == 0U ? 0U : (uint32_t)(block_count - 1U) * PS1_MMCE_FS_BLOCK_SIZE + final_length;
-                    fs_session.requested_bytes = op_data->length;
-                    fs_start_operation(PS1_MMCE_FS_CMD_READ_FILE, FS_STAGE_READ_BLOCK, PS1_MMCE_FS_OP_READ);
-                }
-            }
-        }
-    } else if (phase == FS_PHASE_POLL) {
-        if (fs_session.stage == FS_STAGE_READ_FOOTER) {
-            fs_send_read_footer();
-        } else {
-            fs_poll_read_blocks();
-        }
+        fs_start_read();
+    } else if (fs_session.stage == FS_STAGE_READ_FOOTER) {
+        fs_send_read_footer();
+    } else {
+        fs_poll_read_blocks();
     }
 }
 
@@ -670,7 +398,7 @@ static uint16_t __time_critical_func(fs_ra_want)(void) {
 static void __time_critical_func(fs_poll_read_at_blocks)(void) {
     ps1_mmce_fs_ra_t* ra = ps1_mmce_fs_get_ra();
     if (!ps1_mmce_fs_is_ready()) {
-        fs_respond_busy();
+        ps1_fs_send_busy();
         return;
     }
     while (true) {
@@ -683,7 +411,7 @@ static void __time_critical_func(fs_poll_read_at_blocks)(void) {
             return;
         }
         if (have < want && state == PS1_MMCE_FS_RA_FILL) {
-            fs_respond_busy();
+            ps1_fs_send_busy();
             return;
         }
         ps1_mmce_fs_result_t ended = state == PS1_MMCE_FS_RA_EOF ? PS1_MMCE_FS_RESULT_EOF : PS1_MMCE_FS_RESULT_IO_ERROR;
@@ -725,7 +453,7 @@ static void __time_critical_func(fs_poll_read_at_blocks)(void) {
             return;
         }
         if (fs_session.bytes_transferred == fs_session.requested_bytes) {
-            fs_session_clear();
+            ps1_fs_session_clear();
             respondOrNextCmd(0xFF);
             return;
         }
@@ -740,24 +468,22 @@ static void __time_critical_func(fs_cmd_read_at)(fs_command_phase_t phase) {
     if (phase == FS_PHASE_PARAMETERS) {
         uint8_t handle = 0U;
         uint32_t offset = 0U;
-        uint16_t block_count = 0U;
-        uint16_t final_length = 0U;
-        respondOrNextCmd(0x00);
-        receiveOrNextCmd(&handle);
-        bool complete = fs_receive_u32(&offset) && fs_receive_u16(&block_count) && fs_receive_u16(&final_length);
-        if (!complete || !ps1_card_active) {
+        uint32_t block_count = 0U;
+        uint32_t final_length = 0U;
+        if (!ps1_fs_wire_receive(&handle, 1U) || !ps1_fs_wire_receive_number(&offset, 4U) ||
+            !ps1_fs_wire_receive_number(&block_count, 2U) || !ps1_fs_wire_receive_number(&final_length, 2U)) {
             return;
         }
-        uint32_t length = block_count == 0U ? 0U : (uint32_t)(block_count - 1U) * PS1_MMCE_FS_BLOCK_SIZE + final_length;
+        uint32_t length = fs_read_length(block_count, final_length);
         if (!fs_read_length_valid(block_count, final_length) || length == 0U || length > UINT32_MAX - offset) {
-            fs_send_stream_footer(PS1_MMCE_FS_RESULT_RANGE, 0U);
+            ps1_fs_send_stream_footer(PS1_MMCE_FS_RESULT_RANGE, 0U);
             return;
         }
         if (fs_session.command == PS1_MMCE_FS_CMD_READ_AT) {
-            fs_session_clear();   /* a new READ_AT replaces an unfinished one */
+            ps1_fs_session_clear();   /* a new READ_AT replaces an unfinished one */
         }
         if (fs_session.stage != FS_STAGE_NONE || !ps1_mmce_fs_is_ready()) {
-            fs_send_stream_footer(PS1_MMCE_FS_RESULT_INTERNAL, 0U);
+            ps1_fs_send_stream_footer(PS1_MMCE_FS_RESULT_INTERNAL, 0U);
             return;
         }
         fs_session.command = PS1_MMCE_FS_CMD_READ_AT;
@@ -781,7 +507,7 @@ static void __time_critical_func(fs_cmd_read_at)(fs_command_phase_t phase) {
             op_data->offset = (int64_t)offset;
             op_data->result = PS1_MMCE_FS_RESULT_INTERNAL;
             ps1_mmce_fs_signal_operation(PS1_MMCE_FS_OP_READ_AT);
-            fs_respond_busy();
+            ps1_fs_send_busy();
         }
     } else if (phase == FS_PHASE_POLL) {
         if (fs_session.stage == FS_STAGE_READ_FOOTER) {
@@ -790,270 +516,6 @@ static void __time_critical_func(fs_cmd_read_at)(fs_command_phase_t phase) {
             fs_poll_read_at_blocks();
         }
     }
-}
-
-/* READ_SECTORS: handle, LBA:u32, count:u16, format:u8, then the READ_FILE
-   stream (polled through fs_cmd_read). */
-static void __time_critical_func(fs_cmd_read_sectors)(fs_command_phase_t phase) {
-    if (phase == FS_PHASE_PARAMETERS) {
-        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
-        if (op_data == NULL) {
-            fs_send_stream_footer(PS1_MMCE_FS_RESULT_INTERNAL, 0U);
-        } else {
-            respondOrNextCmd(0x00);
-            receiveOrNextCmd(&op_data->handle);
-            uint32_t lba = 0U;
-            uint16_t count = 0U;
-            uint8_t format = 0xFFU;
-            bool complete = fs_receive_u32(&lba) && fs_receive_u16(&count);
-            if (complete && ps1_card_active) {
-                respondOrNextCmd(0x00);
-                receiveOrNextCmd(&format);
-            }
-            if (complete && ps1_card_active) {
-                uint16_t size = ps1_mmce_fs_disc_format_size(format);
-                uint32_t bytes = (uint32_t)count * size;
-                if (!size) {
-                    fs_send_stream_footer(PS1_MMCE_FS_RESULT_INVALID, 0U);
-                } else if (!count || bytes > PS1_MMCE_FS_MAX_READ_TRANSFER) {
-                    fs_send_stream_footer(PS1_MMCE_FS_RESULT_RANGE, 0U);
-                } else {
-                    op_data->offset = (int64_t)lba;
-                    op_data->flags = format;
-                    op_data->length = bytes;
-                    fs_session.requested_bytes = bytes;
-                    fs_start_operation(PS1_MMCE_FS_CMD_READ_FILE, FS_STAGE_READ_BLOCK, PS1_MMCE_FS_OP_READ_SECTORS);
-                }
-            }
-        }
-    } else {
-        fs_cmd_read(phase);
-    }
-}
-
-/* ---- READ_SECTORS_BURST (doc/ps1-mmce-burst.md) ----
- * handle, LBA:u32, count:u16, clock:u4 format:u4, piece:u16, skip:u8
- * READ_NEXT_BURST: ahead:u4 skip:u4 (the last request again, that many sectors
- * further)
- *
- * Complete in itself: no session, no POLL. BUSY, a bad checksum and an
- * interrupted transfer are all answered by the client with another request for
- * what it still needs; Core 0 keeps those sectors ready. */
-#define MMCE_FS_BURST_FIRST_US 200U /* the client can do something else meanwhile */
-/* Two readers that ask in turn for different things would load over each other's sectors for ever.
-   So a request waits for its sectors if another one is still unanswered, or came in between. */
-#define MMCE_FS_BURST_TURN_US  4000U
-static uint32_t fs_burst_unanswered; /* what was answered BUSY and not asked for again, 0: nothing */
-static uint8_t fs_burst_others;      /* other requests served since */
-static struct {
-    uint32_t lba;
-    uint16_t count, piece;
-    uint8_t handle, format;
-} fs_burst_asked; /* the last request */
-
-/* All pieces of one sector from `skip` on. False: the selection ended. zeros:
-   from this piece on nothing but zero bytes, 255: send them all the same. */
-static bool __time_critical_func(fs_send_burst_sector)(const uint8_t* frame, uint16_t size, uint16_t piece, uint8_t skip,
-                                                       uint8_t clock, uint8_t zeros, uint32_t* sent) {
-    ps1_memory_card_backend_t* backend = ps1_card_backend_get();
-    const uint32_t zeros_end = (uint32_t)ps1_mmce_fs_disc_burst_zeros_end(size, piece) * piece;
-    for (uint32_t at = (uint32_t)skip * piece; at < size; at += piece) {
-        uint32_t length = size - at < piece ? size - at : piece;
-        uint8_t _;
-        if (!ps1_card_active) {
-            return false;
-        }
-        /* Never the first answer: the sums of a piece before it tell the client whose zeros these are. */
-        if (at >= (uint32_t)zeros * piece && at < zeros_end && *sent != 0U) {
-            backend->respond(MMCE_FS_STREAM_ZEROS);
-            if (backend->recv_mc(&_) != PS1_RECEIVE_OK) {
-                return false;
-            }
-            *sent += zeros_end - at;
-            at = zeros_end - piece;
-            continue;
-        }
-        backend->respond(MMCE_FS_STREAM_BLOCK_READY);
-        if (backend->recv_mc(&_) != PS1_RECEIVE_OK || !ps1_card_active ||
-            !backend->burst_arm(frame + (at / piece) * (piece + 8U), length + 8U, clock) || !backend->burst_wait()) {
-            return false;
-        }
-        *sent += length;
-    }
-    return true;
-}
-
-static void __time_critical_func(fs_cmd_read_sectors_burst)(bool next) {
-    uint8_t skip = 0U;
-    uint32_t sent = 0U;
-    if (!next) {
-        respondOrNextCmd(0x00);
-        receiveOrNextCmd(&fs_burst_asked.handle);
-        if (!fs_receive_u32(&fs_burst_asked.lba) || !fs_receive_u16(&fs_burst_asked.count)) {
-            return;
-        }
-        respondOrNextCmd(0x00);
-        receiveOrNextCmd(&fs_burst_asked.format);
-        if (!fs_receive_u16(&fs_burst_asked.piece)) {
-            return;
-        }
-    }
-    respondOrNextCmd(0x00);
-    receiveOrNextCmd(&skip);
-    if (next) {
-        fs_burst_asked.lba += skip >> 4;
-        skip &= 15U;
-    }
-    uint32_t lba = fs_burst_asked.lba;
-    uint16_t count = fs_burst_asked.count, piece = fs_burst_asked.piece;
-    uint8_t handle = fs_burst_asked.handle, format = fs_burst_asked.format;
-
-    uint8_t clock = format >> 4;
-    bool send_zeros = !(format & PS1_MMCE_FS_BURST_ZEROS);
-    format &= 15U & ~PS1_MMCE_FS_BURST_ZEROS;
-    uint16_t size = ps1_mmce_fs_disc_format_size(format);
-    ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
-    if (clock != 0U && clock != PS1_BURST_SLOW && clock < (PS1_BURST_SLOW | PS1_BURST_FALLING)) {
-        size = 0U;
-    }
-    if (size == 0U || (piece & 3U) != 0U || piece < PS1_MMCE_FS_DISC_BURST_MIN) {
-        result = PS1_MMCE_FS_RESULT_INVALID;
-    } else if (count == 0U || lba > UINT32_MAX - count || (uint32_t)skip * piece >= size) {
-        result = PS1_MMCE_FS_RESULT_RANGE;
-    } else if (!ps1_mmce_fs_is_ready()) {
-        fs_respond_busy();   /* another operation runs, handles may change */
-        return;
-    } else if (!ps1_mmce_fs_is_disc_handle(handle)) {
-        result = PS1_MMCE_FS_RESULT_BAD_HANDLE;
-    }
-    if (result == PS1_MMCE_FS_RESULT_OK) {
-        ps1_mmce_fs_disc_burst_request(handle, lba, format, piece);
-    }
-    uint32_t asked = ~(lba ^ (uint32_t)format << 28 ^ (uint32_t)piece << 16);
-    bool in_turn = fs_burst_unanswered != 0U && (fs_burst_unanswered != asked || fs_burst_others != 0U);
-    uint32_t patience = in_turn ? MMCE_FS_BURST_TURN_US : MMCE_FS_BURST_FIRST_US;
-    for (; count != 0U && result == PS1_MMCE_FS_RESULT_OK; --count, ++lba) {
-        const uint8_t* frame = NULL;
-        uint8_t zeros = 255U;
-        ps1_mmce_fs_disc_burst_state_t state;
-        ps1_mmce_fs_disc_burst_advance(lba);
-        uint64_t deadline = time_us_64() + patience;
-        do {
-            state = ps1_mmce_fs_disc_burst_frame(lba, &frame, &zeros, &result);
-        } while (state == PS1_MMCE_FS_DISC_BURST_LOADING && ps1_card_active && time_us_64() < deadline);
-        if (sent == 0U) {
-            if (state == PS1_MMCE_FS_DISC_BURST_LOADING) {
-                fs_burst_unanswered = asked;
-                fs_burst_others = 0U;
-            } else if (fs_burst_unanswered == asked || ++fs_burst_others >= 2U) {
-                fs_burst_unanswered = 0U; /* a reader that gave up does not count for long */
-            }
-        }
-        if (state == PS1_MMCE_FS_DISC_BURST_LOADING) {
-            fs_respond_busy();
-            return;
-        }
-        if (state == PS1_MMCE_FS_DISC_BURST_READY &&
-            !fs_send_burst_sector(frame, size, piece, skip, clock, send_zeros ? 255U : zeros, &sent)) {
-            return;
-        }
-        skip = 0U;
-        patience = MMCE_FS_READ_LOOKAHEAD_US;
-    }
-    fs_send_stream_footer(result, sent);
-}
-
-/* GET_TOC: answered from the mounted map in this selection (no stage). */
-static void __time_critical_func(fs_cmd_get_toc)(void) {
-    uint8_t handle = 0xFFU, track = 0U, a = 0U, b = 0U, _;
-    uint32_t lba = 0U;
-    respondOrNextCmd(0x00);
-    receiveOrNextCmd(&handle);
-    respondOrNextCmd(0x00);
-    receiveOrNextCmd(&track);
-    ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_INTERNAL;
-    if (fs_session.stage == FS_STAGE_NONE && ps1_mmce_fs_is_ready()) {
-        result = ps1_mmce_fs_is_disc_handle(handle) ? ps1_mmce_fs_disc_toc(track, &a, &b, &lba)
-                                                    : PS1_MMCE_FS_RESULT_BAD_HANDLE;
-    }
-    if (result != PS1_MMCE_FS_RESULT_OK) {
-        a = b = 0U;
-        lba = 0U;
-    }
-    uint8_t frame[7] = {(uint8_t)result, a, b, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba};
-    for (unsigned i = 0U; i < sizeof(frame); ++i) {
-        respondOrNextCmd(frame[i]);
-        receiveOrNextCmd(&_);
-    }
-    respondOrNextCmd(0xFF);
-}
-
-/* GET_SUBQ: one override entry of the mounted disc, answered in this
-   selection like GET_TOC: result, LBA:u32, Q[10], flags, count:u16 (BE). */
-static void __time_critical_func(fs_cmd_get_subq)(void) {
-    uint8_t handle = 0xFFU, hi = 0U, lo = 0U, flags = 0U, _;
-    uint8_t q[10] = {0};
-    uint32_t lba = 0U;
-    uint16_t count = 0U;
-    respondOrNextCmd(0x00);
-    receiveOrNextCmd(&handle);
-    respondOrNextCmd(0x00);
-    receiveOrNextCmd(&hi);
-    respondOrNextCmd(0x00);
-    receiveOrNextCmd(&lo);
-    ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_INTERNAL;
-    if (fs_session.stage == FS_STAGE_NONE && ps1_mmce_fs_is_ready()) {
-        result = ps1_mmce_fs_is_disc_handle(handle)
-                     ? ps1_mmce_fs_disc_subq((uint16_t)(hi << 8 | lo), &lba, q, &flags, &count)
-                     : PS1_MMCE_FS_RESULT_BAD_HANDLE;
-    }
-    if (result != PS1_MMCE_FS_RESULT_OK) {
-        lba = 0U;
-        flags = 0U;
-        memset(q, 0, sizeof(q));
-    }
-    uint8_t frame[18] = {(uint8_t)result, (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba};
-    memcpy(frame + 5, q, 10U);
-    frame[15] = flags;
-    frame[16] = (uint8_t)(count >> 8);
-    frame[17] = (uint8_t)count;
-    for (unsigned i = 0U; i < sizeof(frame); ++i) {
-        respondOrNextCmd(frame[i]);
-        receiveOrNextCmd(&_);
-    }
-    respondOrNextCmd(0xFF);
-}
-
-/* GET_SUBQ_AT: the override for one LBA as the 8 CdlGetlocP bytes (track,
-   index, relative M S F, absolute M S F; zero unless OK), so the console
-   receives it straight into the command's result. Unlike GET_SUBQ it does not
-   need an idle session: the resident asks during its GetlocP answer, maybe
-   between a staged read's BUSY and POLL, and the lookup touches only the table
-   filled at mount. */
-static void __time_critical_func(fs_cmd_get_subq_at)(void) {
-    uint8_t handle = 0xFFU, b[4] = {0}, flags = 0U, _;
-    uint8_t q[10] = {0};
-    uint16_t count = 0U;
-    respondOrNextCmd(0x00);
-    receiveOrNextCmd(&handle);
-    for (unsigned i = 0U; i < 4U; ++i) {
-        respondOrNextCmd(0x00);
-        receiveOrNextCmd(&b[i]);
-    }
-    uint32_t lba = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
-    ps1_mmce_fs_result_t result = ps1_mmce_fs_is_disc_handle(handle)
-                                      ? ps1_mmce_fs_disc_subq_at(lba, q, &flags, &count)
-                                      : PS1_MMCE_FS_RESULT_BAD_HANDLE;
-    uint8_t frame[9] = {(uint8_t)result};
-    if (result == PS1_MMCE_FS_RESULT_OK) {
-        memcpy(frame + 1, q + 1, 5U);   /* track, index, relative M S F */
-        memcpy(frame + 6, q + 7, 3U);   /* absolute M S F */
-    }
-    for (unsigned i = 0U; i < sizeof(frame); ++i) {
-        respondOrNextCmd(frame[i]);
-        receiveOrNextCmd(&_);
-    }
-    respondOrNextCmd(0xFF);
 }
 
 /* Consume completion once before any next-header macro can interrupt the poll. */
@@ -1075,44 +537,29 @@ static ps1_mmce_fs_result_t __time_critical_func(fs_consume_write_completion)(ps
 
 static void __time_critical_func(fs_finish_write)(ps1_mmce_fs_result_t result) {
     uint32_t count = fs_session.bytes_transferred;
-    fs_session_clear();
-    fs_send_stream_footer(result, count);
+    ps1_fs_session_clear();
+    ps1_fs_send_stream_footer(result, count);
 }
 
-static void __time_critical_func(fs_receive_write_block)(ps1_mmce_fs_op_data_t* op_data, uint16_t expected_bytes, bool* complete,
-                                                         ps1_mmce_fs_result_t* result) {
-    uint8_t _;
-    uint8_t sequence_high = 0U, sequence_low = 0U;
-    uint8_t length_high = 0U, length_low = 0U;
-    *complete = false;
-    *result = PS1_MMCE_FS_RESULT_OK;
+/* Status, sequence:u16, length:u16, then the bytes. False: the selection ended. */
+static bool __time_critical_func(fs_receive_write_block)(ps1_mmce_fs_op_data_t* op_data, uint16_t expected_bytes, ps1_mmce_fs_result_t* result) {
+    const uint8_t ready = MMCE_FS_STREAM_BLOCK_READY;
+    uint32_t sequence, block_length;
     /* Drain the client's status slot before receiving the block header. */
-    respondOrNextCmd(MMCE_FS_STREAM_BLOCK_READY);
-    receiveOrNextCmd(&_);
-    respondOrNextCmd(0x00);
-    receiveOrNextCmd(&sequence_high);
-    respondOrNextCmd(0x00);
-    receiveOrNextCmd(&sequence_low);
-    respondOrNextCmd(0x00);
-    receiveOrNextCmd(&length_high);
-    respondOrNextCmd(0x00);
-    receiveOrNextCmd(&length_low);
-    uint16_t sequence = ((uint16_t)sequence_high << 8U) | sequence_low;
-    uint16_t block_length = ((uint16_t)length_high << 8U) | length_low;
+    if (!ps1_fs_wire_send(&ready, 1U) || !ps1_fs_wire_receive_number(&sequence, 2U) || !ps1_fs_wire_receive_number(&block_length, 2U)) {
+        return false;
+    }
     if (sequence != fs_session.block_sequence || block_length != expected_bytes) {
         *result = PS1_MMCE_FS_RESULT_INVALID;
-    } else {
-        for (uint16_t index = 0U; index < block_length; ++index) {
-            respondOrNextCmd(0x00);
-            receiveOrNextCmd(&op_data->buffer[0][index]);
-        }
+        return true;
     }
-    *complete = true;
+    *result = PS1_MMCE_FS_RESULT_OK;
+    return ps1_fs_wire_receive(op_data->buffer[0], block_length);
 }
 
 static void __time_critical_func(fs_poll_write_block)(void) {
     if (!ps1_mmce_fs_is_ready()) {
-        fs_respond_busy();
+        ps1_fs_send_busy();
     } else {
         ps1_mmce_fs_op_data_t* op_data = ps1_mmce_fs_get_op_data();
         ps1_mmce_fs_result_t result = fs_consume_write_completion(op_data);
@@ -1121,87 +568,68 @@ static void __time_critical_func(fs_poll_write_block)(void) {
             fs_finish_write(result);
         } else {
             uint16_t block_length = remaining_bytes > PS1_MMCE_FS_BLOCK_SIZE ? PS1_MMCE_FS_BLOCK_SIZE : (uint16_t)remaining_bytes;
-            bool complete = false;
-            fs_receive_write_block(op_data, block_length, &complete, &result);
-            if (complete && result != PS1_MMCE_FS_RESULT_OK) {
+            if (!fs_receive_write_block(op_data, block_length, &result)) {
+                return;
+            }
+            if (result != PS1_MMCE_FS_RESULT_OK) {
                 fs_finish_write(result);
-            } else if (complete && ps1_card_active) {
+            } else {
                 fs_session.pending_write_bytes = block_length;
                 op_data->buffer_length[0] = block_length;
                 ps1_mmce_fs_signal_operation(PS1_MMCE_FS_OP_WRITE);
                 fs_session.block_sequence++;
-                fs_respond_busy();
+                ps1_fs_send_busy();
             }
         }
     }
 }
 
+/* handle, length:u32 */
 static void __time_critical_func(fs_cmd_write)(fs_command_phase_t phase) {
-    if (phase == FS_PHASE_PARAMETERS) {
-        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
-        if (op_data == NULL) {
-            fs_send_stream_footer(PS1_MMCE_FS_RESULT_INTERNAL, 0U);
-        } else {
-            respondOrNextCmd(0x00);
-            receiveOrNextCmd(&op_data->handle);
-            uint32_t requested_bytes = 0U;
-            bool complete = fs_receive_u32(&requested_bytes);
-            if (complete && ps1_card_active) {
-                if (requested_bytes > PS1_MMCE_FS_MAX_TRANSFER) {
-                    fs_send_stream_footer(PS1_MMCE_FS_RESULT_RANGE, 0U);
-                } else {
-                    op_data->length = requested_bytes;
-                    fs_session.requested_bytes = requested_bytes;
-                    /* Buffer 0 is empty: the first worker run only validates access. */
-                    fs_start_operation(PS1_MMCE_FS_CMD_WRITE_FILE, FS_STAGE_WRITE_BLOCK, PS1_MMCE_FS_OP_WRITE);
-                }
-            }
-        }
-    } else if (phase == FS_PHASE_POLL) {
+    if (phase == FS_PHASE_POLL) {
         fs_poll_write_block();
+        return;
+    }
+    ps1_mmce_fs_op_data_t* op_data = ps1_fs_prepare_operation();
+    if (op_data == NULL) {
+        ps1_fs_send_stream_footer(PS1_MMCE_FS_RESULT_INTERNAL, 0U);
+    } else if (ps1_fs_wire_receive(&op_data->handle, 1U) && ps1_fs_wire_receive_number(&op_data->length, 4U)) {
+        if (op_data->length > PS1_MMCE_FS_MAX_TRANSFER) {
+            ps1_fs_send_stream_footer(PS1_MMCE_FS_RESULT_RANGE, 0U);
+        } else {
+            fs_session.requested_bytes = op_data->length;
+            /* Buffer 0 is empty: the first worker run only validates access. */
+            ps1_fs_start_operation(PS1_MMCE_FS_CMD_WRITE_FILE, FS_STAGE_WRITE_BLOCK, PS1_MMCE_FS_OP_WRITE);
+        }
     }
 }
 
 static void __time_critical_func(fs_poll_seek)(void) {
-    uint8_t _;
     if (!ps1_mmce_fs_is_ready()) {
-        fs_respond_busy();
-    } else {
-        ps1_mmce_fs_op_data_t* op_data = ps1_mmce_fs_get_op_data();
-        ps1_mmce_fs_result_t result = (ps1_mmce_fs_result_t)op_data->result;
-        uint64_t position = result == PS1_MMCE_FS_RESULT_OK ? op_data->position : 0U;
-        fs_session_clear();
-        respondOrNextCmd((uint8_t)result);
-        receiveOrNextCmd(&_);
-        for (unsigned index = 0U; index < 8U; ++index) {
-            respondOrNextCmd((uint8_t)(position >> (56U - 8U * index)));
-            receiveOrNextCmd(&_);
-        }
-        respondOrNextCmd(0xFF);
+        ps1_fs_send_busy();
+        return;
     }
+    const ps1_mmce_fs_op_data_t* op_data = ps1_mmce_fs_get_op_data();
+    uint8_t frame[9] = {(uint8_t)op_data->result};
+    ps1_fs_wire_put(frame + 1, op_data->result == PS1_MMCE_FS_RESULT_OK ? op_data->position : 0U, 8U);
+    ps1_fs_session_clear();
+    ps1_fs_send_frame(frame, sizeof(frame));
 }
 
+/* handle, offset:s64, whence */
 static void __time_critical_func(fs_cmd_seek)(fs_command_phase_t phase) {
-    if (phase == FS_PHASE_PARAMETERS) {
-        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
-        if (op_data == NULL) {
-            fs_send_result_frame(PS1_MMCE_FS_RESULT_INTERNAL);
-        } else {
-            respondOrNextCmd(0x00);
-            receiveOrNextCmd(&op_data->handle);
-            uint64_t offset = 0U;
-            if (fs_receive_u64(&offset)) {
-                respondOrNextCmd(0x00);
-                receiveOrNextCmd(&op_data->whence);
-                if (ps1_card_active) {
-                    /* Decode two's complement without an out-of-range unsigned cast. */
-                    op_data->offset = offset <= INT64_MAX ? (int64_t)offset : -(int64_t)(~offset) - 1;
-                    fs_start_operation(PS1_MMCE_FS_CMD_SEEK_FILE, FS_STAGE_RESULT, PS1_MMCE_FS_OP_SEEK_FILE);
-                }
-            }
-        }
-    } else if (phase == FS_PHASE_POLL) {
+    if (phase == FS_PHASE_POLL) {
         fs_poll_seek();
+        return;
+    }
+    ps1_mmce_fs_op_data_t* op_data = ps1_fs_prepare_operation();
+    uint32_t high, low;
+    if (op_data == NULL) {
+        ps1_fs_send_result(PS1_MMCE_FS_RESULT_INTERNAL);
+    } else if (ps1_fs_wire_receive(&op_data->handle, 1U) && ps1_fs_wire_receive_number(&high, 4U) &&
+               ps1_fs_wire_receive_number(&low, 4U) && ps1_fs_wire_receive(&op_data->whence, 1U)) {
+        op_data->offset = (int64_t)((uint64_t)high << 32U | low);
+        ps1_fs_start_operation(PS1_MMCE_FS_CMD_SEEK_FILE, FS_STAGE_RESULT, PS1_MMCE_FS_OP_SEEK_FILE);
     }
 }
 
@@ -1217,122 +645,78 @@ static ps1_mmce_fs_operation_t __time_critical_func(fs_path_operation)(ps1_mmce_
 }
 
 static void __time_critical_func(fs_cmd_path)(ps1_mmce_fs_command_t command, fs_command_phase_t phase) {
-    if (phase == FS_PHASE_PARAMETERS) {
-        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
-        if (op_data == NULL) {
-            fs_send_result_frame(PS1_MMCE_FS_RESULT_INTERNAL);
+    if (phase == FS_PHASE_POLL) {
+        ps1_fs_poll_status_result();
+        return;
+    }
+    ps1_mmce_fs_op_data_t* op_data = ps1_fs_prepare_operation();
+    ps1_mmce_fs_result_t result;
+    bool payload_omitted;
+    if (op_data == NULL) {
+        ps1_fs_send_result(PS1_MMCE_FS_RESULT_INTERNAL);
+    } else if (ps1_fs_receive_path(op_data->path[0], false, &result, &payload_omitted)) {
+        if (result != PS1_MMCE_FS_RESULT_OK) {
+            ps1_fs_send_result(result);
         } else {
-            bool complete = false;
-            bool payload_omitted = false;
-            ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
-            fs_receive_path(op_data->path[0], false, &complete, &result, &payload_omitted);
-            if (complete && ps1_card_active) {
-                if (result != PS1_MMCE_FS_RESULT_OK) {
-                    fs_send_result_frame(result);
-                } else {
-                    fs_start_operation(command, FS_STAGE_RESULT, fs_path_operation(command));
-                }
-            }
+            ps1_fs_start_operation(command, FS_STAGE_RESULT, fs_path_operation(command));
         }
-    } else if (phase == FS_PHASE_POLL) {
-        fs_poll_status_result();
     }
 }
 
-/* Receive both paths before reporting validation errors, except when an
+/* Receives both paths before reporting validation errors, except when an
    invalid source length tells the client to omit the remaining payload. */
-static void __time_critical_func(fs_receive_rename_paths)(ps1_mmce_fs_op_data_t* op_data, bool* complete, ps1_mmce_fs_result_t* result) {
-    bool payload_omitted = false;
-    ps1_mmce_fs_result_t source_result = PS1_MMCE_FS_RESULT_OK;
-    ps1_mmce_fs_result_t destination_result = PS1_MMCE_FS_RESULT_OK;
-    fs_receive_path(op_data->path[0], false, complete, &source_result, &payload_omitted);
-    if (*complete && ps1_card_active && !payload_omitted) {
-        fs_receive_path(op_data->path[1], false, complete, &destination_result, &payload_omitted);
-    }
-    *result = source_result != PS1_MMCE_FS_RESULT_OK ? source_result : destination_result;
-}
-
 static void __time_critical_func(fs_cmd_rename)(fs_command_phase_t phase) {
-    if (phase == FS_PHASE_PARAMETERS) {
-        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
-        if (op_data == NULL) {
-            fs_send_result_frame(PS1_MMCE_FS_RESULT_INTERNAL);
-        } else {
-            bool complete = false;
-            ps1_mmce_fs_result_t result = PS1_MMCE_FS_RESULT_OK;
-            fs_receive_rename_paths(op_data, &complete, &result);
-            if (complete && ps1_card_active) {
-                if (result != PS1_MMCE_FS_RESULT_OK) {
-                    fs_send_result_frame(result);
-                } else {
-                    fs_start_operation(PS1_MMCE_FS_CMD_RENAME, FS_STAGE_RESULT, PS1_MMCE_FS_OP_RENAME);
-                }
-            }
-        }
-    } else if (phase == FS_PHASE_POLL) {
-        fs_poll_status_result();
+    if (phase == FS_PHASE_POLL) {
+        ps1_fs_poll_status_result();
+        return;
     }
-}
-
-static void __time_critical_func(fs_send_directory_entry)(ps1_mmce_fs_op_data_t* op_data, bool* complete) {
-    uint8_t _;
-    *complete = false;
-    respondOrNextCmd(op_data->entry_type);    receiveOrNextCmd(&_);
-    for (unsigned index = 0U; index < 8U; ++index) {
-        respondOrNextCmd((uint8_t)(op_data->entry_size >> (56U - 8U * index)));
-        receiveOrNextCmd(&_);
+    ps1_mmce_fs_op_data_t* op_data = ps1_fs_prepare_operation();
+    ps1_mmce_fs_result_t source, destination = PS1_MMCE_FS_RESULT_OK;
+    bool payload_omitted;
+    if (op_data == NULL) {
+        ps1_fs_send_result(PS1_MMCE_FS_RESULT_INTERNAL);
+        return;
     }
-    respondOrNextCmd((uint8_t)(op_data->name_length >> 8U));
-    receiveOrNextCmd(&_);
-    respondOrNextCmd((uint8_t)op_data->name_length);
-    receiveOrNextCmd(&_);
-    for (uint16_t index = 0U; index < op_data->name_length; ++index) {
-        respondOrNextCmd((uint8_t)op_data->name[index]);
-        receiveOrNextCmd(&_);
+    if (!ps1_fs_receive_path(op_data->path[0], false, &source, &payload_omitted) ||
+        (!payload_omitted && !ps1_fs_receive_path(op_data->path[1], false, &destination, &payload_omitted))) {
+        return;
     }
-    *complete = true;
-}
-
-static void __time_critical_func(fs_poll_read_dir)(void) {
-    uint8_t _;
-    if (!ps1_mmce_fs_is_ready()) {
-        fs_respond_busy();
+    if (source != PS1_MMCE_FS_RESULT_OK || destination != PS1_MMCE_FS_RESULT_OK) {
+        ps1_fs_send_result(source != PS1_MMCE_FS_RESULT_OK ? source : destination);
     } else {
-        ps1_mmce_fs_op_data_t* op_data = ps1_mmce_fs_get_op_data();
-        ps1_mmce_fs_result_t result = (ps1_mmce_fs_result_t)op_data->result;
-        respondOrNextCmd((uint8_t)result);
-        receiveOrNextCmd(&_);
-        if (result == PS1_MMCE_FS_RESULT_OK) {
-            bool complete = false;
-            fs_send_directory_entry(op_data, &complete);
-            if (complete) {
-                fs_session_clear();
-                if (ps1_card_active) {
-                    /* Next entry requires fresh READ_DIR params, never prefetch here. */
-                    fs_respond_busy();
-                }
-            }
-        } else {
-            fs_session_clear();
-            respondOrNextCmd(0xFF);
+        ps1_fs_start_operation(PS1_MMCE_FS_CMD_RENAME, FS_STAGE_RESULT, PS1_MMCE_FS_OP_RENAME);
+    }
+}
+
+/* result, type, size:u64, name length:u16, name; only the result unless OK.
+   An interrupted answer stays: the client can poll it again. */
+static void __time_critical_func(fs_poll_read_dir)(void) {
+    if (!ps1_mmce_fs_is_ready()) {
+        ps1_fs_send_busy();
+        return;
+    }
+    const ps1_mmce_fs_op_data_t* op_data = ps1_mmce_fs_get_op_data();
+    uint8_t header[12] = {(uint8_t)op_data->result, op_data->entry_type};
+    if (op_data->result != PS1_MMCE_FS_RESULT_OK) {
+        if (ps1_fs_wire_send(header, 1U)) {
+            ps1_fs_session_clear();
+            ps1_fs_wire_respond(0xFF);
         }
+        return;
+    }
+    ps1_fs_wire_put(ps1_fs_wire_put(header + 2, op_data->entry_size, 8U), op_data->name_length, 2U);
+    if (ps1_fs_wire_send(header, sizeof(header)) && ps1_fs_wire_send(op_data->name, op_data->name_length)) {
+        ps1_fs_session_clear();
+        /* Next entry requires fresh READ_DIR params, never prefetch here. */
+        ps1_fs_send_busy();
     }
 }
 
 static void __time_critical_func(fs_cmd_read_dir)(fs_command_phase_t phase) {
-    if (phase == FS_PHASE_PARAMETERS) {
-        ps1_mmce_fs_op_data_t* op_data = fs_prepare_operation();
-        if (op_data == NULL) {
-            fs_send_result_frame(PS1_MMCE_FS_RESULT_INTERNAL);
-        } else {
-            respondOrNextCmd(0x00);
-            receiveOrNextCmd(&op_data->handle);
-            if (ps1_card_active) {
-                fs_start_operation(PS1_MMCE_FS_CMD_READ_DIR, FS_STAGE_RESULT, PS1_MMCE_FS_OP_READ_DIR);
-            }
-        }
-    } else if (phase == FS_PHASE_POLL) {
+    if (phase == FS_PHASE_POLL) {
         fs_poll_read_dir();
+    } else {
+        fs_start_handle_operation(PS1_MMCE_FS_CMD_READ_DIR, PS1_MMCE_FS_OP_READ_DIR);
     }
 }
 
@@ -1344,6 +728,7 @@ static inline __attribute__((always_inline)) void __time_critical_func(fs_dispat
         case PS1_MMCE_FS_CMD_OPEN_DIR: fs_cmd_open(command, phase); break;
         case PS1_MMCE_FS_CMD_CLOSE_FILE:
         case PS1_MMCE_FS_CMD_CLOSE_DIR:
+        case PS1_MMCE_FS_CMD_CLOSE_DISC:
         case PS1_MMCE_FS_CMD_CLOSE_ALL: fs_cmd_close(command, phase); break;
         case PS1_MMCE_FS_CMD_READ_FILE: fs_cmd_read(phase); break;
         case PS1_MMCE_FS_CMD_WRITE_FILE: fs_cmd_write(phase); break;
@@ -1353,75 +738,76 @@ static inline __attribute__((always_inline)) void __time_critical_func(fs_dispat
         case PS1_MMCE_FS_CMD_REMOVE_DIR: fs_cmd_path(command, phase); break;
         case PS1_MMCE_FS_CMD_RENAME: fs_cmd_rename(phase); break;
         case PS1_MMCE_FS_CMD_READ_DIR: fs_cmd_read_dir(phase); break;
-        case PS1_MMCE_FS_CMD_OPEN_DISC: fs_cmd_open(command, phase); break;
-        case PS1_MMCE_FS_CMD_CLOSE_DISC: fs_cmd_close(command, phase); break;
-        case PS1_MMCE_FS_CMD_READ_SECTORS: fs_cmd_read_sectors(phase); break;
-        case PS1_MMCE_FS_CMD_GET_TOC: fs_cmd_get_toc(); break;
-        case PS1_MMCE_FS_CMD_GET_SUBQ: fs_cmd_get_subq(); break;
-        case PS1_MMCE_FS_CMD_OPEN_DISC_BLOB: fs_cmd_open(command, phase); break;
-        case PS1_MMCE_FS_CMD_GET_SUBQ_AT: fs_cmd_get_subq_at(); break;
         case PS1_MMCE_FS_CMD_READ_AT: fs_cmd_read_at(phase); break;
-        case PS1_MMCE_FS_CMD_READ_SECTORS_BURST:
-        case PS1_MMCE_FS_CMD_READ_NEXT_BURST: fs_cmd_read_sectors_burst(command == PS1_MMCE_FS_CMD_READ_NEXT_BURST); break;
-        case PS1_MMCE_FS_CMD_SET_DISC_OVERLAY: fs_cmd_set_overlay(phase); break;
-        case PS1_MMCE_FS_CMD_CHANGE_DISC: fs_cmd_change_disc(phase); break;
+        /* disc images */
+        case PS1_MMCE_FS_CMD_OPEN_DISC: ps1_fs_cmd_open_disc(phase); break;
+        case PS1_MMCE_FS_CMD_OPEN_DISC_BLOB: ps1_fs_cmd_open_disc_blob(phase); break;
+        case PS1_MMCE_FS_CMD_SET_DISC_OVERLAY: ps1_fs_cmd_set_disc_overlay(phase); break;
+        case PS1_MMCE_FS_CMD_CHANGE_DISC: ps1_fs_cmd_change_disc(phase); break;
+        case PS1_MMCE_FS_CMD_READ_SECTORS: ps1_fs_cmd_read_sectors(); break;
+        case PS1_MMCE_FS_CMD_READ_SECTORS_BURST: ps1_fs_cmd_read_sectors_burst(false); break;
+        case PS1_MMCE_FS_CMD_READ_NEXT_BURST: ps1_fs_cmd_read_sectors_burst(true); break;
+        case PS1_MMCE_FS_CMD_GET_TOC: ps1_fs_cmd_get_toc(); break;
+        case PS1_MMCE_FS_CMD_GET_SUBQ: ps1_fs_cmd_get_subq(); break;
+        case PS1_MMCE_FS_CMD_GET_SUBQ_AT: ps1_fs_cmd_get_subq_at(); break;
         default:
-            fs_session_clear();
-            fs_send_result_frame(PS1_MMCE_FS_RESULT_INTERNAL);
+            ps1_fs_session_clear();
+            ps1_fs_send_result(PS1_MMCE_FS_RESULT_INTERNAL);
             break;
     }
 }
 
 static void __time_critical_func(fs_cmd_poll)(void) {
-    uint8_t _;
+    uint8_t reserved;
     if (fs_session.stage == FS_STAGE_NONE) {
-        fs_send_result_frame(PS1_MMCE_FS_RESULT_INVALID);
-    } else {
-        respondOrNextCmd(0x00);
-        receiveOrNextCmd(&_);
-        if (!ps1_card_active) {
-            fs_session_clear();
-        } else {
-            fs_dispatch_command(fs_session.command, FS_PHASE_POLL);
-        }
+        ps1_fs_send_result(PS1_MMCE_FS_RESULT_INVALID);
+    } else if (ps1_fs_wire_receive(&reserved, 1U)) {
+        fs_dispatch_command(fs_session.command, FS_PHASE_POLL);
     }
 }
 
-void __time_critical_func(ps1_mmce_fs_command)(void) {
-    uint8_t subcommand = 0xFFU;
-    uint8_t _;
-    respondOrNextCmd(0x5A);
-    receiveOrNextCmd(&subcommand);
-    if (subcommand == PS1_MMCE_FS_CMD_ABORT) {
-        /* Repeated ABORT polls one cancellation; it must not cancel the next op. */
-        if (fs_session.stage != FS_STAGE_NONE || !fs_abort_issued) {
-            ps1_mmce_fs_commands_abort();
-        }
-        if (!ps1_mmce_fs_is_ready()) {
-            fs_respond_busy();
-        } else {
-            respondOrNextCmd(0xFF);
-        }
+/* Repeated ABORT polls one cancellation; it must not cancel the next op. */
+static void __time_critical_func(fs_cmd_abort)(void) {
+    if (fs_session.stage != FS_STAGE_NONE || !fs_abort_issued) {
+        ps1_mmce_fs_commands_abort();
+    }
+    if (!ps1_mmce_fs_is_ready()) {
+        ps1_fs_send_busy();
     } else {
-        fs_abort_issued = false;
-        if (subcommand > PS1_MMCE_FS_CMD_CHANGE_DISC ||
-            ((subcommand == PS1_MMCE_FS_CMD_READ_SECTORS_BURST || subcommand == PS1_MMCE_FS_CMD_READ_NEXT_BURST) &&
-             ps1_card_backend_get()->burst_arm == NULL)) {
-            /* Invalid command */
-            ps1_mmce_fs_commands_abort();
-            respondOrNextCmd(0xFF);
-        } else {
-            respondOrNextCmd(0x00);
-            receiveOrNextCmd(&_);
-            if (_ == PS1_MMCE_FS_FAST_ACK_REQUEST) {
-                ps1_card_backend_get()->mmce_fast_ack();
-            }
-            if (subcommand == PS1_MMCE_FS_CMD_POLL) {
-                /* Polling command from previous call */
-                fs_cmd_poll();
-            } else {
-                fs_dispatch_command((ps1_mmce_fs_command_t)subcommand, FS_PHASE_PARAMETERS);
-            }
-        }
+        ps1_fs_wire_respond(0xFF);
+    }
+}
+
+static inline __attribute__((always_inline)) bool fs_command_known(uint8_t subcommand) {
+    const bool burst = subcommand == PS1_MMCE_FS_CMD_READ_SECTORS_BURST || subcommand == PS1_MMCE_FS_CMD_READ_NEXT_BURST;
+    return subcommand <= PS1_MMCE_FS_CMD_CHANGE_DISC && (!burst || ps1_card_backend_get()->burst_arm != NULL);
+}
+
+void __time_critical_func(ps1_mmce_fs_command)(void) {
+    uint8_t subcommand, reserved;
+    /* The subcommand arrives in answer to 0x5A. */
+    if (!ps1_fs_wire_exchange(0x5A, &subcommand)) {
+        return;
+    }
+    if (subcommand == PS1_MMCE_FS_CMD_ABORT) {
+        fs_cmd_abort();
+        return;
+    }
+    fs_abort_issued = false;
+    if (!fs_command_known(subcommand)) {
+        ps1_mmce_fs_commands_abort();
+        ps1_fs_wire_respond(0xFF);
+        return;
+    }
+    if (!ps1_fs_wire_receive(&reserved, 1U)) {
+        return;
+    }
+    if (reserved == PS1_MMCE_FS_FAST_ACK_REQUEST) {
+        ps1_card_backend_get()->mmce_fast_ack();
+    }
+    if (subcommand == PS1_MMCE_FS_CMD_POLL) {
+        fs_cmd_poll();
+    } else {
+        fs_dispatch_command((ps1_mmce_fs_command_t)subcommand, FS_PHASE_PARAMETERS);
     }
 }

@@ -94,7 +94,8 @@ delay:
 /* pio_add_program() returns a negative offset if they do not fit; cmd_reader is
    loaded twice. */
 _Static_assert(2U * sizeof(cmd_reader_program_instructions) + sizeof(dat_writer_program_instructions) +
-               sizeof(burst_writer_program_instructions) + sizeof(ack_generator_program_instructions) <=
+               sizeof(burst_writer_program_instructions) + sizeof(burst_slow_program_instructions) +
+               sizeof(ack_generator_program_instructions) <=
                32U * sizeof(uint16_t), "PIO0 instruction memory full");
 
 #define PS1_CLKDIV 96

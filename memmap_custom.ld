@@ -248,6 +248,8 @@ SECTIONS
 
     /* Check if data + heap + stack exceeds RAM limit */
     ASSERT(__StackLimit >= __HeapLimit, "region RAM overflowed")
+    /* Every variant, debug builds included, keeps 20 % of the RAM free. */
+    ASSERT(__HeapLimit - ORIGIN(RAM) <= LENGTH(RAM) / 10 * 8, "more than 80 % of the RAM used")
 
     ASSERT( __binary_info_header_end - __logical_binary_start <= 256, "Binary info must be in first 256 bytes of the binary")
     /* todo assert on extra code */

@@ -54,9 +54,13 @@ earlier program left open.
 
 ## Source
 
-Device handlers are in `src/ps1/mmce/ps1_mmce_fs_commands.c`; storage operations and
-typed public handles are in `src/ps1/mmce/ps1_mmce_fs.c`; the disc image in
-`src/ps1/mmce/ps1_mmce_fs_disc.c`. The host test for the disc
+All in `src/ps1/mmce/`. Core 1 talks to the console: `ps1_mmce_fs_commands.c` (files,
+directories, routing of command `28`), `ps1_mmce_fs_disc_commands.c` (disc images) and
+`ps1_mmce_fs_wire.c` (bytes of a selection, the session between transfers). Core 0 does
+the storage work: `ps1_mmce_fs.c` (handles, files, directories), `ps1_mmce_fs_views.c`
+(blob views), `ps1_mmce_fs_disc_ops.c` (operations on the mounted disc) and
+`ps1_mmce_fs_disc.c` with `_overlay.c`, `_burst.c`, `_playlist.c` and `_sound.c` (the image
+itself). The host test for the disc
 image and blob views is `tests/ps1/mmce_image/run.sh` (it needs the SDK's
 `tools/mmce_disc.py`). See the SDK guide for Core 0/Core 1 ownership,
 cancellation, confirmed write counts, close-error ownership and read recovery.

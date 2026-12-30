@@ -39,8 +39,6 @@ for psram in ${PSRAM:-0 1}; do
 cc -std=gnu11 -g -O1 -fsanitize=${SAN:-address,undefined} -Wall -Wextra -Wno-unused-parameter -pthread -DWITH_PSRAM=$psram \
    -DDISC_BURST_FAULTS -I"$here/stubs" -I"$speed/src" -I"$sdk/src" -I"$fw/src" -I"$fw/src/ps1" -I"$fw/ext/ESP8266SdFatWrapper/include" \
    "$here/test_disc_burst.c" "$here/../mmce_image/sd_posix.c" "$speed/src/disc_burst.c" "$sdk/src/mmce/mmce_fs.c" \
-   "$sdk/src/mmce/mmce_disc.c" "$sdk/src/mmce/mmce.c" "$fw/src/ps1/mmce/ps1_mmce_fs.c" \
-   "$fw/src/ps1/mmce/ps1_mmce_fs_commands.c" "$fw/src/ps1/mmce/ps1_mmce_fs_disc.c" "$fw/src/ps1/mmce/ps1_mmce_fs_playlist.c" \
-   "$fw/src/ps1/mmce/ps1_mmce_fs_sound.c" -o "$work/test"
+   "$sdk/src/mmce/mmce_disc.c" "$sdk/src/mmce/mmce.c" "$fw"/src/ps1/mmce/ps1_mmce_fs*.c -o "$work/test"
 MMCE_TEST_ROOT="$work/sd" "$work/test"
 done
