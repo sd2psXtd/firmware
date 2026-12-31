@@ -30,7 +30,7 @@ PY
 for psram in 0 1; do
 python3 -I "$tool" pack "$work/g.cue" -o "$work/g.mmcd" > /dev/null
 python3 -I "$tool" pack "$work/h.cue" -o "$work/set/Disc 2 of the game with a rather long name, longer than one part that is read.mmcd" > /dev/null
-cc -DWITH_PSRAM=$psram -std=c11 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter \
+cc -DWITH_PSRAM=$psram -std=gnu11 -g -fsanitize=address,undefined -Wall -Wextra -Wno-unused-parameter \
    -I"$here/stubs" -I"$fw/src/ps1/mmce" -I"$fw/src" -I"$fw/ext/ESP8266SdFatWrapper/include" \
    "$here/test_mmce_image.c" "$here/sd_posix.c" "$fw/src/ps1/mmce/ps1_mmce_fs.c" "$fw/src/ps1/mmce/ps1_mmce_fs_views.c" \
    "$fw/src/ps1/mmce/ps1_mmce_fs_disc_ops.c" "$fw/src/ps1/mmce/ps1_mmce_fs_disc.c" "$fw/src/ps1/mmce/ps1_mmce_fs_overlay.c" \
