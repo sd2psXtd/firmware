@@ -33,7 +33,34 @@ typedef struct {
     void (*finish)(void);
 
     void (*startup)(void);
+
+    /* MMCE FS fast ACK request (PS1_MMCE_FS_FAST_ACK_REQUEST): shorter ACK
+     * delay for the rest of the current selection only; the next deselect
+     * restores the stock delay. A backend without its own /ACK timing
+     * ignores it. */
+    void (*mmce_fast_ack)(void);
+
+    /* Data without a per-byte /ACK. NULL if the backend cannot do it. Core 1
+     * only, between two bytes: every received byte is consumed and no response
+     * is queued.
+     * arm: hand a word-aligned block to DMA, then /ACK the last received byte.
+     *      The block must not change until wait returns. False if the selection
+     *      ended; nothing is sent then.
+     *      clock: 0, or how to follow an SCK with slow edges (PS1_BURST_*).
+     * wait: true once the console has clocked every byte; the backend is back to
+     *      normal responses. False if the selection ended first. */
+    bool (*burst_arm)(const void *data, uint32_t length, uint8_t clock);
+    bool (*burst_wait)(void);
 } ps1_memory_card_backend_t;
+
+/* Clock modes of a burst, from the client: 0, PS1_BURST_SLOW, or SLOW | FALLING | 0 to 3 bits EARLY. */
+enum {
+    PS1_BURST_EARLY = 3,   /* bits sent before the first clock, behind PS1_BURST_LEAD zero bytes */
+    PS1_BURST_FALLING = 4, /* each bit follows the falling edge, not the rising one */
+    PS1_BURST_SLOW = 8,    /* SCK input without hysteresis */
+    PS1_BURST_LEAD = 4,
+    PS1_BURST_REST_US = 2, /* SCK stays high this long: the console has clocked its last byte */
+};
 
 enum { PS1_RECEIVE_RESET, PS1_RECEIVE_EXIT, PS1_RECEIVE_OK };
 

@@ -89,6 +89,10 @@ These mappings require that all four buttons (L1, R1, L2, R2) are held down in c
 
 The Controller Combos can be activated by a setting in the PS1 Settings menu.
 
+## PS1: MMCE Filesystem Access and Disc Images
+
+PS1 software built with the [ps1-mmce](https://github.com/sd2psXtd/ps1-mmce) SDK can read and write files on the SD card and switch cards. Experimental disc commands serve sectors from a single-file `.mmcd` disc image. Open files survive a card switch. See the [PS1 MMCE filesystem protocol](ps1-mmce-fs-protocol.md) for details.
+
 ## PS1: Super fast FreePSXBoot
 
 *sd2psXtd* allows super fast booting of FreePSXBoot by using some non standard card communication.

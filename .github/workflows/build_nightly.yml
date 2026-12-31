@@ -23,6 +23,8 @@ jobs:
     - run: git submodule update --init --depth 1 ext/mce_common
     - name: Test PS1 backend lifecycle
       run: sh tests/ps1/run_tests.sh
+    - name: Test MMCE disc images with and without PSRAM
+      run: sh tests/ps1/mmce_image/run.sh
 
   test_mx4sio:
     runs-on: ubuntu-latest
